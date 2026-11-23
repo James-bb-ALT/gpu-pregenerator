@@ -2,7 +2,7 @@ package dev.gpupregen.noise;
 
 /**
  * Flat RPN / bytecode opcodes for compiled Minecraft 1.20.1 DensityFunction ASTs.
- * Shared between the CPU fast-path evaluator (Phase 2) and GPU compute kernels (Phase 3/4).
+ * Shared between the CPU fast-path evaluator and GPU compute kernels (CUDA sm_86 / OpenCL / Vulkan).
  */
 public final class DensityOp {
 
@@ -22,6 +22,9 @@ public final class DensityOp {
     public static final int OP_BLEND_ALPHA = 14;
     public static final int OP_BLEND_OFFSET = 15;
     public static final int OP_FALLBACK_NODE = 16;
+    public static final int OP_NOISE_3D = 17;
+    public static final int OP_RANGE_CHECK = 18;
+    public static final int OP_JUMP = 19;
 
     private DensityOp() {
     }

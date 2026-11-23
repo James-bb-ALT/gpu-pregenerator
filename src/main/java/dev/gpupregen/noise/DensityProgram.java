@@ -4,8 +4,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 
 /**
  * Compiled, linearised representation of a DensityFunction AST.
- * Eliminates virtual pointer chasing for pure math/gradient subtrees and delegates
- * any stateful/modded nodes cleanly via {@link DensityOp#OP_FALLBACK_NODE}.
+ * Evaluates pure math, Y gradients, clamps, 3D NormalNoise, and RangeChoice branches
+ * with zero heap allocations, delegating any unsupported modded nodes via OP_FALLBACK_NODE.
  */
 public final class DensityProgram {
 
@@ -15,6 +15,11 @@ public final class DensityProgram {
     private final double[] clampBounds;
     private final int[] gradientYBounds;
     private final double[] gradientValues;
+    private final double[] rangeBounds;
+    private final int[] noiseEntries;
+    private final double[] noiseScalars;
+    private final byte[] permTables;
+    private final double[] octaveParams;
     private final DensityFunction[] fallbackNodes;
     private final int maxStackDepth;
     private final boolean pureGpuCompatible;
@@ -30,12 +35,38 @@ public final class DensityProgram {
             int maxStackDepth,
             boolean pureGpuCompatible
     ) {
+        this(opcodes, operands, constants, clampBounds, gradientYBounds, gradientValues,
+                new double[0], new int[0], new double[0], new byte[0], new double[0],
+                fallbackNodes, maxStackDepth, pureGpuCompatible);
+    }
+
+    public DensityProgram(
+            int[] opcodes,
+            int[] operands,
+            double[] constants,
+            double[] clampBounds,
+            int[] gradientYBounds,
+            double[] gradientValues,
+            double[] rangeBounds,
+            int[] noiseEntries,
+            double[] noiseScalars,
+            byte[] permTables,
+            double[] octaveParams,
+            DensityFunction[] fallbackNodes,
+            int maxStackDepth,
+            boolean pureGpuCompatible
+    ) {
         this.opcodes = opcodes;
         this.operands = operands;
         this.constants = constants;
         this.clampBounds = clampBounds;
         this.gradientYBounds = gradientYBounds;
         this.gradientValues = gradientValues;
+        this.rangeBounds = rangeBounds;
+        this.noiseEntries = noiseEntries;
+        this.noiseScalars = noiseScalars;
+        this.permTables = permTables;
+        this.octaveParams = octaveParams;
         this.fallbackNodes = fallbackNodes;
         this.maxStackDepth = maxStackDepth;
         this.pureGpuCompatible = pureGpuCompatible;
@@ -77,17 +108,30 @@ public final class DensityProgram {
         return gradientValues;
     }
 
-    /**
-     * Zero-allocation evaluation at (x, y, z) for pure math/gradient programs.
-     */
+    public double[] getRangeBounds() {
+        return rangeBounds;
+    }
+
+    public int[] getNoiseEntries() {
+        return noiseEntries;
+    }
+
+    public double[] getNoiseScalars() {
+        return noiseScalars;
+    }
+
+    public byte[] getPermTables() {
+        return permTables;
+    }
+
+    public double[] getOctaveParams() {
+        return octaveParams;
+    }
+
     public double evaluate(int x, int y, int z, double[] stack) {
         return evaluateInternal(y, null, x, z, stack);
     }
 
-    /**
-     * Evaluates the compiled program at (x, y, z) using a caller-supplied primitive stack
-     * to avoid any heap allocations in tight loops.
-     */
     public double evaluate(DensityFunction.FunctionContext ctx, double[] stack) {
         return evaluateInternal(ctx.blockY(), ctx, ctx.blockX(), ctx.blockZ(), stack);
     }
@@ -155,12 +199,23 @@ public final class DensityProgram {
                 }
                 case DensityOp.OP_CLAMP -> {
                     int bBase = arg * 2;
-                    double minV = clampBounds[bBase];
-                    double maxV = clampBounds[bBase + 1];
-                    stack[sp - 1] = Math.max(minV, Math.min(maxV, stack[sp - 1]));
+                    stack[sp - 1] = Math.max(clampBounds[bBase], Math.min(clampBounds[bBase + 1], stack[sp - 1]));
                 }
                 case DensityOp.OP_BLEND_ALPHA -> stack[sp++] = 1.0;
                 case DensityOp.OP_BLEND_OFFSET -> stack[sp++] = 0.0;
+                case DensityOp.OP_NOISE_3D -> stack[sp++] = evaluateNormalNoise(arg, x, y, z);
+                case DensityOp.OP_RANGE_CHECK -> {
+                    // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
+                    int rangeIdx = arg & 0xFFFF;
+                    int jumpTarget = (arg >>> 16) & 0xFFFF;
+                    double v = stack[--sp];
+                    double minInc = rangeBounds[rangeIdx * 2];
+                    double maxExc = rangeBounds[rangeIdx * 2 + 1];
+                    if (!(v >= minInc && v < maxExc)) {
+                        i = jumpTarget - 1;
+                    }
+                }
+                case DensityOp.OP_JUMP -> i = arg - 1;
                 case DensityOp.OP_FALLBACK_NODE -> {
                     DensityFunction.FunctionContext resolved =
                             ctx != null ? ctx : new DensityFunction.SinglePointContext(x, y, z);
@@ -170,5 +225,99 @@ public final class DensityProgram {
             }
         }
         return stack[0];
+    }
+
+    private double evaluateNormalNoise(int slotIdx, int x, int y, int z) {
+        int eBase = slotIdx * 4;
+        int octaveStart = noiseEntries[eBase];
+        int octaveCount = noiseEntries[eBase + 1];
+        int scalarIdx = noiseEntries[eBase + 2];
+
+        double valueFactor = noiseScalars[scalarIdx];
+        double xzScale = noiseScalars[scalarIdx + 1];
+        double yScale = noiseScalars[scalarIdx + 2];
+
+        double sx = x * xzScale;
+        double sy = y * yScale;
+        double sz = z * xzScale;
+
+        double sum = 0.0;
+        for (int o = 0; o < octaveCount; o++) {
+            int oct = octaveStart + o;
+            int pBase = oct * 5;
+            double xo = octaveParams[pBase];
+            double yo = octaveParams[pBase + 1];
+            double zo = octaveParams[pBase + 2];
+            double freq = octaveParams[pBase + 3];
+            double amp = octaveParams[pBase + 4];
+            sum += amp * sampleImprovedNoise(oct * 256,
+                    wrap(sx * freq) + xo,
+                    wrap(sy * freq) + yo,
+                    wrap(sz * freq) + zo);
+        }
+        return sum * valueFactor;
+    }
+
+    private static double wrap(double value) {
+        return value - Math.floor(value / 3.3554432E7 + 0.5) * 3.3554432E7;
+    }
+
+    private double sampleImprovedNoise(int permOffset, double x, double y, double z) {
+        int ix = (int) Math.floor(x);
+        int iy = (int) Math.floor(y);
+        int iz = (int) Math.floor(z);
+        double fx = x - ix;
+        double fy = y - iy;
+        double fz = z - iz;
+
+        double u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+        double v = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+        double w = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
+
+        int a = p(permOffset, ix) + iy;
+        int aa = p(permOffset, a) + iz;
+        int ab = p(permOffset, a + 1) + iz;
+        int b = p(permOffset, ix + 1) + iy;
+        int ba = p(permOffset, b) + iz;
+        int bb = p(permOffset, b + 1) + iz;
+
+        double g000 = gradDot(p(permOffset, aa), fx, fy, fz);
+        double g100 = gradDot(p(permOffset, ba), fx - 1.0, fy, fz);
+        double g010 = gradDot(p(permOffset, ab), fx, fy - 1.0, fz);
+        double g110 = gradDot(p(permOffset, bb), fx - 1.0, fy - 1.0, fz);
+        double g001 = gradDot(p(permOffset, aa + 1), fx, fy, fz - 1.0);
+        double g101 = gradDot(p(permOffset, ba + 1), fx - 1.0, fy, fz - 1.0);
+        double g011 = gradDot(p(permOffset, ab + 1), fx, fy - 1.0, fz - 1.0);
+        double g111 = gradDot(p(permOffset, bb + 1), fx - 1.0, fy - 1.0, fz - 1.0);
+
+        double x00 = g000 + u * (g100 - g000);
+        double x10 = g010 + u * (g110 - g010);
+        double x01 = g001 + u * (g101 - g001);
+        double x11 = g011 + u * (g111 - g011);
+
+        double y0 = x00 + v * (x10 - x00);
+        double y1 = x01 + v * (x11 - x01);
+        return y0 + w * (y1 - y0);
+    }
+
+    private int p(int permOffset, int idx) {
+        return permTables[permOffset + (idx & 0xFF)] & 0xFF;
+    }
+
+    private static double gradDot(int hash, double x, double y, double z) {
+        return switch (hash & 15) {
+            case 0, 12 -> x + y;
+            case 1, 14 -> -x + y;
+            case 2 -> x - y;
+            case 3 -> -x - y;
+            case 4 -> x + z;
+            case 5 -> -x + z;
+            case 6 -> x - z;
+            case 7 -> -x - z;
+            case 8 -> y + z;
+            case 9, 13 -> -y + z;
+            case 10 -> y - z;
+            default -> -y - z;
+        };
     }
 }

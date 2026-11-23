@@ -1,6 +1,7 @@
 package dev.gpupregen.noise;
 
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
@@ -20,6 +21,8 @@ public final class DensityCompiler {
     private final List<Double> clampBounds = new ArrayList<>();
     private final List<Integer> gradientYBounds = new ArrayList<>();
     private final List<Double> gradientValues = new ArrayList<>();
+    private final List<Double> rangeBounds = new ArrayList<>();
+    private final NoiseTablePool noisePool = new NoiseTablePool();
     private final List<DensityFunction> fallbackNodes = new ArrayList<>();
 
     private int currentDepth = 0;
@@ -137,6 +140,44 @@ public final class DensityCompiler {
             return;
         }
 
+        if ("Noise".equals(simpleName) && cls.isRecord()) {
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 0);
+            Double xzScale = readRecordField(node, Double.class, 1);
+            Double yScale = readRecordField(node, Double.class, 2);
+            if (holder != null && holder.noise() != null && xzScale != null && yScale != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), xzScale, yScale);
+                if (slot >= 0) {
+                    emit(DensityOp.OP_NOISE_3D, slot, +1);
+                    return;
+                }
+            }
+        }
+
+        if ("RangeChoice".equals(simpleName) && cls.isRecord()) {
+            DensityFunction input = readRecordField(node, DensityFunction.class, 0);
+            Double minInc = readRecordField(node, Double.class, 1);
+            Double maxExc = readRecordField(node, Double.class, 2);
+            DensityFunction whenInRange = readRecordField(node, DensityFunction.class, 3);
+            DensityFunction whenOutOfRange = readRecordField(node, DensityFunction.class, 4);
+            if (input != null && minInc != null && maxExc != null && whenInRange != null && whenOutOfRange != null) {
+                emitNode(input);
+                int rangeIdx = rangeBounds.size() / 2;
+                rangeBounds.add(minInc);
+                rangeBounds.add(maxExc);
+                int checkPc = opcodes.size();
+                emit(DensityOp.OP_RANGE_CHECK, rangeIdx, -1);
+                emitNode(whenInRange);
+                int jumpPc = opcodes.size();
+                emit(DensityOp.OP_JUMP, 0, -1); // net stack delta of both branches = +1
+                int falseTarget = opcodes.size();
+                operands.set(checkPc, (falseTarget << 16) | (rangeIdx & 0xFFFF));
+                emitNode(whenOutOfRange);
+                int endTarget = opcodes.size();
+                operands.set(jumpPc, endTarget);
+                return;
+            }
+        }
+
         // Fallback for Noise / Spline / Shift / Custom modded DensityFunctions (GPU shaders added in Phase 3/4)
         pureGpuCompatible = false;
         int idx = fallbackNodes.size();
@@ -167,6 +208,11 @@ public final class DensityCompiler {
                 clampBounds.stream().mapToDouble(Double::doubleValue).toArray(),
                 gradientYBounds.stream().mapToInt(Integer::intValue).toArray(),
                 gradientValues.stream().mapToDouble(Double::doubleValue).toArray(),
+                rangeBounds.stream().mapToDouble(Double::doubleValue).toArray(),
+                noisePool.toNoiseEntriesArray(),
+                noisePool.toNoiseScalarsArray(),
+                noisePool.toFlatPermTables(),
+                noisePool.toOctaveParamsArray(),
                 fallbackNodes.toArray(DensityFunction[]::new),
                 Math.max(1, maxDepth),
                 pureGpuCompatible

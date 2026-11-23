@@ -94,6 +94,11 @@ public final class CudaComputeEngine implements ChunkComputeEngine {
         if (this.handle == 0L || chunkXs.length == 0) {
             return new float[0];
         }
+        int[] packedCoords = new int[chunkXs.length * 2];
+        for (int i = 0; i < chunkXs.length; i++) {
+            packedCoords[i * 2] = chunkXs[i];
+            packedCoords[i * 2 + 1] = chunkZs[i];
+        }
         return NativeCudaBridge.evaluateIrDensityBatch(
                 this.handle,
                 program.getOpcodes(),
@@ -102,6 +107,12 @@ public final class CudaComputeEngine implements ChunkComputeEngine {
                 program.getGradientYBounds(),
                 program.getGradientValues(),
                 program.getClampBounds(),
+                program.getRangeBounds(),
+                program.getNoiseEntries(),
+                program.getNoiseScalars(),
+                program.getPermTables(),
+                program.getOctaveParams(),
+                packedCoords,
                 chunkXs.length,
                 minY,
                 cellH,

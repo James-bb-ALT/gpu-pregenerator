@@ -106,7 +106,7 @@ struct CudaDriverApi {
 
 // PTX 7.5 (sm_86) smoke-test kernel:
 // output[i] = (double)p.x * 0.125 + (double)p.y * 0.25 - (double)p.z * 0.0625
-static const char* SMOKE_PTX = R"PTX(
+static const char* SMOKE_PTX_1 = R"PTX(
 .version 7.5
 .target sm_86
 .address_size 64
@@ -159,7 +159,8 @@ static const char* SMOKE_PTX = R"PTX(
 DONE:
     ret;
 }
-
+)PTX";
+static const char* SMOKE_PTX_2 = R"PTX(
 .visible .entry evalIrDensityKernel(
     .param .u32 param_chunkCount,
     .param .u32 param_instCount,
@@ -172,15 +173,21 @@ DONE:
     .param .u64 param_gradYBounds,
     .param .u64 param_gradValues,
     .param .u64 param_clampBounds,
+    .param .u64 param_rangeBounds,
+    .param .u64 param_noiseEntries,
+    .param .u64 param_noiseScalars,
+    .param .u64 param_permTables,
+    .param .u64 param_octaveParams,
+    .param .u64 param_chunkXZ,
     .param .u64 param_outDensities
 )
 {
     .local .f64 l_stack[32];
-    .reg .pred %p<6>;
-    .reg .b32 %r<20>;
-    .reg .b64 %rd<22>;
+    .reg .pred %p<8>;
+    .reg .b32 %r<48>;
+    .reg .b64 %rd<36>;
     .reg .f32 %f<4>;
-    .reg .f64 %fd<10>;
+    .reg .f64 %fd<40>;
 
     ld.param.u32 %r1, [param_chunkCount];
     ld.param.u32 %r2, [param_instCount];
@@ -202,7 +209,22 @@ DONE:
     mul.lo.u32 %r13, %r12, %r10;
     sub.u32 %r14, %r9, %r13;        // localIdx
     rem.u32 %r15, %r14, %r5;        // cellY
-    mad.lo.s32 %r16, %r15, %r4, %r3; // blockY = minY + cellY * cellH
+    div.u32 %r20, %r14, %r5;        // xzIdx
+    rem.u32 %r21, %r20, 5;          // cellX
+    div.u32 %r22, %r20, 5;          // cellZ
+
+    ld.param.u64 %rd22, [param_chunkXZ];
+    shl.b32 %r23, %r12, 1;
+    cvt.u64.u32 %rd23, %r23;
+    shl.b64 %rd23, %rd23, 2;
+    add.u64 %rd24, %rd22, %rd23;
+    ld.global.s32 %r24, [%rd24+0];  // cx
+    ld.global.s32 %r25, [%rd24+4];  // cz
+    shl.b32 %r24, %r24, 4;
+    shl.b32 %r25, %r25, 4;
+    mad.lo.s32 %r26, %r21, 4, %r24; // blockX
+    mad.lo.s32 %r16, %r15, %r4, %r3;// blockY
+    mad.lo.s32 %r27, %r22, 4, %r25; // blockZ
 
     ld.param.u64 %rd1, [param_opcodes];
     ld.param.u64 %rd2, [param_operands];
@@ -211,6 +233,11 @@ DONE:
     ld.param.u64 %rd5, [param_gradValues];
     ld.param.u64 %rd6, [param_clampBounds];
     ld.param.u64 %rd7, [param_outDensities];
+    ld.param.u64 %rd25, [param_rangeBounds];
+    ld.param.u64 %rd26, [param_noiseEntries];
+    ld.param.u64 %rd27, [param_noiseScalars];
+    ld.param.u64 %rd28, [param_permTables];
+    ld.param.u64 %rd29, [param_octaveParams];
 
     mov.u32 %r17, 0; // sp = 0
     mov.u32 %r18, 0; // i = 0
@@ -268,6 +295,15 @@ IR_LOOP:
     // OP_BLEND_ALPHA = 14
     setp.eq.s32 %p2, %r19, 14;
     @%p2 bra OP_14;
+    // OP_NOISE_3D = 17
+    setp.eq.s32 %p2, %r19, 17;
+    @%p2 bra OP_17;
+    // OP_RANGE_CHECK = 18
+    setp.eq.s32 %p2, %r19, 18;
+    @%p2 bra OP_18;
+    // OP_JUMP = 19
+    setp.eq.s32 %p2, %r19, 19;
+    @%p2 bra OP_19;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -480,6 +516,296 @@ OP_14:
     mov.f64 %fd1, 0d3FF0000000000000; // 1.0
     bra PUSH_FD1;
 
+OP_18:
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17;
+    shl.b64 %rd12, %rd12, 3;
+    mov.u64 %rd20, l_stack;
+    add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd2, [%rd20];
+    and.b32 %r28, %r12, 65535;
+    shr.u32 %r29, %r12, 16;
+    shl.b32 %r28, %r28, 1;
+    cvt.u64.u32 %rd13, %r28;
+    shl.b64 %rd13, %rd13, 3;
+    add.u64 %rd14, %rd25, %rd13;
+    ld.global.f64 %fd3, [%rd14+0]; // minInc
+    ld.global.f64 %fd4, [%rd14+8]; // maxExc
+    setp.ge.f64 %p3, %fd2, %fd3;
+    setp.lt.f64 %p4, %fd2, %fd4;
+    and.pred %p5, %p3, %p4;
+    @%p5 bra IR_NEXT;
+    mov.u32 %r18, %r29;
+    bra IR_LOOP;
+
+OP_19:
+    mov.u32 %r18, %r12;
+    bra IR_LOOP;
+
+)PTX";
+static const char* SMOKE_PTX_3 = R"PTX(
+OP_17:
+    // NormalNoise(slotIdx = %r12) at (%r26=blockX, %r16=blockY, %r27=blockZ)
+    shl.b32 %r28, %r12, 2;
+    cvt.u64.u32 %rd12, %r28;
+    shl.b64 %rd12, %rd12, 2;
+    add.u64 %rd13, %rd26, %rd12;
+    ld.global.s32 %r29, [%rd13+0]; // octaveStart
+    ld.global.s32 %r30, [%rd13+4]; // octaveCount
+    ld.global.s32 %r31, [%rd13+8]; // scalarIdx
+    cvt.u64.u32 %rd14, %r31;
+    shl.b64 %rd14, %rd14, 3;
+    add.u64 %rd15, %rd27, %rd14;
+    ld.global.f64 %fd10, [%rd15+0];  // valueFactor
+    ld.global.f64 %fd11, [%rd15+8];  // xzScale
+    ld.global.f64 %fd12, [%rd15+16]; // yScale
+
+    cvt.rn.f64.s32 %fd13, %r26;
+    cvt.rn.f64.s32 %fd14, %r16;
+    cvt.rn.f64.s32 %fd15, %r27;
+    mul.rn.f64 %fd13, %fd13, %fd11; // sx
+    mul.rn.f64 %fd14, %fd14, %fd12; // sy
+    mul.rn.f64 %fd15, %fd15, %fd11; // sz
+
+    mov.f64 %fd16, 0d0000000000000000; // sum = 0.0
+    mov.u32 %r32, 0; // o = 0
+
+NOISE_OCT_LOOP:
+    setp.ge.u32 %p3, %r32, %r30;
+    @%p3 bra NOISE_DONE;
+    add.u32 %r33, %r29, %r32; // oct = octaveStart + o
+    mul.lo.u32 %r34, %r33, 5;
+    cvt.u64.u32 %rd16, %r34;
+    shl.b64 %rd16, %rd16, 3;
+    add.u64 %rd17, %rd29, %rd16;
+    ld.global.f64 %fd17, [%rd17+0];  // xo
+    ld.global.f64 %fd18, [%rd17+8];  // yo
+    ld.global.f64 %fd19, [%rd17+16]; // zo
+    ld.global.f64 %fd20, [%rd17+24]; // freq
+    ld.global.f64 %fd21, [%rd17+32]; // amp
+
+    // wrap(s * freq) + offset
+    mul.rn.f64 %fd22, %fd13, %fd20;
+    div.rn.f64 %fd23, %fd22, 0d4180000000000000;
+    add.rn.f64 %fd23, %fd23, 0d3FE0000000000000;
+    cvt.rmi.f64.f64 %fd23, %fd23;
+    mul.rn.f64 %fd23, %fd23, 0d4180000000000000;
+    sub.rn.f64 %fd22, %fd22, %fd23;
+    add.rn.f64 %fd22, %fd22, %fd17; // wx
+
+    mul.rn.f64 %fd24, %fd14, %fd20;
+    div.rn.f64 %fd25, %fd24, 0d4180000000000000;
+    add.rn.f64 %fd25, %fd25, 0d3FE0000000000000;
+    cvt.rmi.f64.f64 %fd25, %fd25;
+    mul.rn.f64 %fd25, %fd25, 0d4180000000000000;
+    sub.rn.f64 %fd24, %fd24, %fd25;
+    add.rn.f64 %fd24, %fd24, %fd18; // wy
+
+    mul.rn.f64 %fd26, %fd15, %fd20;
+    div.rn.f64 %fd27, %fd26, 0d4180000000000000;
+    add.rn.f64 %fd27, %fd27, 0d3FE0000000000000;
+    cvt.rmi.f64.f64 %fd27, %fd27;
+    mul.rn.f64 %fd27, %fd27, 0d4180000000000000;
+    sub.rn.f64 %fd26, %fd26, %fd27;
+    add.rn.f64 %fd26, %fd26, %fd19; // wz
+
+    // floor & frac
+    cvt.rmi.f64.f64 %fd28, %fd22;
+    sub.rn.f64 %fd22, %fd22, %fd28; // fx
+    cvt.rni.s32.f64 %r35, %fd28;     // ix
+
+    cvt.rmi.f64.f64 %fd28, %fd24;
+    sub.rn.f64 %fd24, %fd24, %fd28; // fy
+    cvt.rni.s32.f64 %r36, %fd28;     // iy
+
+    cvt.rmi.f64.f64 %fd28, %fd26;
+    sub.rn.f64 %fd26, %fd26, %fd28; // fz
+    cvt.rni.s32.f64 %r37, %fd28;     // iz
+
+    // u, v, w = fade(fx, fy, fz)
+    mul.rn.f64 %fd28, %fd22, 0d4018000000000000; // 6.0
+    sub.rn.f64 %fd28, %fd28, 0d402E000000000000; // 15.0
+    mul.rn.f64 %fd28, %fd28, %fd22;
+    add.rn.f64 %fd28, %fd28, 0d4024000000000000; // 10.0
+    mul.rn.f64 %fd29, %fd22, %fd22;
+    mul.rn.f64 %fd29, %fd29, %fd22;
+    mul.rn.f64 %fd28, %fd29, %fd28; // u
+
+    mul.rn.f64 %fd29, %fd24, 0d4018000000000000;
+    sub.rn.f64 %fd29, %fd29, 0d402E000000000000;
+    mul.rn.f64 %fd29, %fd29, %fd24;
+    add.rn.f64 %fd29, %fd29, 0d4024000000000000;
+    mul.rn.f64 %fd30, %fd24, %fd24;
+    mul.rn.f64 %fd30, %fd30, %fd24;
+    mul.rn.f64 %fd29, %fd30, %fd29; // v
+
+    mul.rn.f64 %fd30, %fd26, 0d4018000000000000;
+    sub.rn.f64 %fd30, %fd30, 0d402E000000000000;
+    mul.rn.f64 %fd30, %fd30, %fd26;
+    add.rn.f64 %fd30, %fd30, 0d4024000000000000;
+    mul.rn.f64 %fd31, %fd26, %fd26;
+    mul.rn.f64 %fd31, %fd31, %fd26;
+    mul.rn.f64 %fd30, %fd31, %fd30; // w
+
+    // permBase = rd28 + oct * 256
+    cvt.u64.u32 %rd30, %r33;
+    shl.b64 %rd30, %rd30, 8;
+    add.u64 %rd30, %rd28, %rd30;
+
+    // p(ix), p(ix+1)
+    and.b32 %r38, %r35, 255;
+    cvt.u64.u32 %rd31, %r38;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r38, [%rd31]; // p(ix)
+    add.s32 %r39, %r35, 1;
+    and.b32 %r39, %r39, 255;
+    cvt.u64.u32 %rd31, %r39;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r39, [%rd31]; // p(ix+1)
+
+    add.s32 %r40, %r38, %r36; // a = p(ix) + iy
+    add.s32 %r41, %r39, %r36; // b = p(ix+1) + iy
+
+    and.b32 %r38, %r40, 255;
+    cvt.u64.u32 %rd31, %r38;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r38, [%rd31];
+    add.s32 %r42, %r38, %r37; // aa = p(a) + iz
+
+    add.s32 %r38, %r40, 1;
+    and.b32 %r38, %r38, 255;
+    cvt.u64.u32 %rd31, %r38;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r38, [%rd31];
+    add.s32 %r43, %r38, %r37; // ab = p(a+1) + iz
+
+    and.b32 %r38, %r41, 255;
+    cvt.u64.u32 %rd31, %r38;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r38, [%rd31];
+    add.s32 %r44, %r38, %r37; // ba = p(b) + iz
+
+    add.s32 %r38, %r41, 1;
+    and.b32 %r38, %r38, 255;
+    cvt.u64.u32 %rd31, %r38;
+    add.u64 %rd31, %rd30, %rd31;
+    ld.global.u8 %r38, [%rd31];
+    add.s32 %r45, %r38, %r37; // bb = p(b+1) + iz
+
+    // Helper macro-like inline evaluation of 8 corners into %fd32..%fd39
+    // Corner indices: aa, ba, ab, bb, aa+1, ba+1, ab+1, bb+1
+    // Evaluate corner 0: (aa, fx, fy, fz) -> %fd32
+    and.b32 %r38, %r42, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; mov.f64 %fd4, %fd24; mov.f64 %fd5, %fd26;
+    mov.u32 %r47, 0;
+    bra GRAD_DISPATCH;
+CORNER_0_RET:
+    mov.f64 %fd32, %fd2;
+
+    // Corner 1: (ba, fx-1, fy, fz) -> %fd33
+    and.b32 %r38, %r44, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; mov.f64 %fd4, %fd24; mov.f64 %fd5, %fd26;
+    mov.u32 %r47, 1;
+    bra GRAD_DISPATCH;
+CORNER_1_RET:
+    mov.f64 %fd33, %fd2;
+
+    // Corner 2: (ab, fx, fy-1, fz) -> %fd34
+    and.b32 %r38, %r43, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; mov.f64 %fd5, %fd26;
+    mov.u32 %r47, 2;
+    bra GRAD_DISPATCH;
+CORNER_2_RET:
+    mov.f64 %fd34, %fd2;
+
+    // Corner 3: (bb, fx-1, fy-1, fz) -> %fd35
+    and.b32 %r38, %r45, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; mov.f64 %fd5, %fd26;
+    mov.u32 %r47, 3;
+    bra GRAD_DISPATCH;
+CORNER_3_RET:
+    mov.f64 %fd35, %fd2;
+
+    // Corner 4: (aa+1, fx, fy, fz-1) -> %fd36
+    add.s32 %r38, %r42, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; mov.f64 %fd4, %fd24; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000;
+    mov.u32 %r47, 4;
+    bra GRAD_DISPATCH;
+CORNER_4_RET:
+    mov.f64 %fd36, %fd2;
+
+    // Corner 5: (ba+1, fx-1, fy, fz-1) -> %fd37
+    add.s32 %r38, %r44, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; mov.f64 %fd4, %fd24; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000;
+    mov.u32 %r47, 5;
+    bra GRAD_DISPATCH;
+CORNER_5_RET:
+    mov.f64 %fd37, %fd2;
+
+    // Corner 6: (ab+1, fx, fy-1, fz-1) -> %fd38
+    add.s32 %r38, %r43, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000;
+    mov.u32 %r47, 6;
+    bra GRAD_DISPATCH;
+CORNER_6_RET:
+    mov.f64 %fd38, %fd2;
+
+    // Corner 7: (bb+1, fx-1, fy-1, fz-1) -> %fd39
+    add.s32 %r38, %r45, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000;
+    mov.u32 %r47, 7;
+    bra GRAD_DISPATCH;
+CORNER_7_RET:
+    mov.f64 %fd39, %fd2;
+
+    // Trilinear lerp
+    sub.rn.f64 %fd2, %fd33, %fd32; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd32, %fd32, %fd2; // x00
+    sub.rn.f64 %fd2, %fd35, %fd34; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd34, %fd34, %fd2; // x10
+    sub.rn.f64 %fd2, %fd37, %fd36; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd36, %fd36, %fd2; // x01
+    sub.rn.f64 %fd2, %fd39, %fd38; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd38, %fd38, %fd2; // x11
+
+    sub.rn.f64 %fd2, %fd34, %fd32; mul.rn.f64 %fd2, %fd2, %fd29; add.rn.f64 %fd32, %fd32, %fd2; // y0
+    sub.rn.f64 %fd2, %fd38, %fd36; mul.rn.f64 %fd2, %fd2, %fd29; add.rn.f64 %fd36, %fd36, %fd2; // y1
+
+    sub.rn.f64 %fd2, %fd36, %fd32; mul.rn.f64 %fd2, %fd2, %fd30; add.rn.f64 %fd32, %fd32, %fd2; // val
+    mul.rn.f64 %fd2, %fd32, %fd21;
+    add.rn.f64 %fd16, %fd16, %fd2;
+
+    add.u32 %r32, %r32, 1;
+    bra NOISE_OCT_LOOP;
+
+GRAD_DISPATCH:
+    and.b32 %r46, %r46, 15;
+    setp.eq.u32 %p3, %r46, 0;  @%p3 add.rn.f64 %fd2, %fd3, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 12; @%p3 add.rn.f64 %fd2, %fd3, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 1;  @%p3 sub.rn.f64 %fd2, %fd4, %fd3; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 14; @%p3 sub.rn.f64 %fd2, %fd4, %fd3; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 2;  @%p3 sub.rn.f64 %fd2, %fd3, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 3;  @%p3 neg.f64 %fd2, %fd3; @%p3 sub.rn.f64 %fd2, %fd2, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 4;  @%p3 add.rn.f64 %fd2, %fd3, %fd5; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 5;  @%p3 sub.rn.f64 %fd2, %fd5, %fd3; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 6;  @%p3 sub.rn.f64 %fd2, %fd3, %fd5; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 7;  @%p3 neg.f64 %fd2, %fd3; @%p3 sub.rn.f64 %fd2, %fd2, %fd5; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 8;  @%p3 add.rn.f64 %fd2, %fd4, %fd5; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 9;  @%p3 sub.rn.f64 %fd2, %fd5, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 13; @%p3 sub.rn.f64 %fd2, %fd5, %fd4; @%p3 bra GRAD_RET;
+    setp.eq.u32 %p3, %r46, 10; @%p3 sub.rn.f64 %fd2, %fd4, %fd5; @%p3 bra GRAD_RET;
+    neg.f64 %fd2, %fd4;
+    sub.rn.f64 %fd2, %fd2, %fd5;
+GRAD_RET:
+    setp.eq.u32 %p3, %r47, 0; @%p3 bra CORNER_0_RET;
+    setp.eq.u32 %p3, %r47, 1; @%p3 bra CORNER_1_RET;
+    setp.eq.u32 %p3, %r47, 2; @%p3 bra CORNER_2_RET;
+    setp.eq.u32 %p3, %r47, 3; @%p3 bra CORNER_3_RET;
+    setp.eq.u32 %p3, %r47, 4; @%p3 bra CORNER_4_RET;
+    setp.eq.u32 %p3, %r47, 5; @%p3 bra CORNER_5_RET;
+    setp.eq.u32 %p3, %r47, 6; @%p3 bra CORNER_6_RET;
+    bra CORNER_7_RET;
+
+NOISE_DONE:
+    mul.rn.f64 %fd1, %fd16, %fd10;
+    bra PUSH_FD1;
+
 PUSH_FD1:
     cvt.u64.u32 %rd12, %r17;
     shl.b64 %rd12, %rd12, 3;
@@ -612,7 +938,8 @@ JNIEXPORT jlong JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_createContext(
     char jitErr[4096] = {};
     int jitOpts[] = { 5 /* CU_JIT_ERROR_LOG_BUFFER */, 6 /* CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES */ };
     void* jitVals[] = { jitErr, reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(jitErr))) };
-    CUresult modRes = ctx->api.cuModuleLoadDataEx(&ctx->module, SMOKE_PTX, 2, jitOpts, jitVals);
+    std::string fullPtx = std::string(SMOKE_PTX_1) + SMOKE_PTX_2 + SMOKE_PTX_3;
+    CUresult modRes = ctx->api.cuModuleLoadDataEx(&ctx->module, fullPtx.c_str(), 2, jitOpts, jitVals);
     if (modRes != CUDA_SUCCESS) {
         fprintf(stderr, "[cuda_worldgen] cuModuleLoadDataEx failed (%d): %s\n", modRes, jitErr);
         fflush(stderr);
@@ -833,6 +1160,8 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     JNIEnv* env, jclass, jlong handle,
     jintArray jOpcodes, jintArray jOperands, jdoubleArray jConstants,
     jintArray jGradYBounds, jdoubleArray jGradValues, jdoubleArray jClampBounds,
+    jdoubleArray jRangeBounds, jintArray jNoiseEntries, jdoubleArray jNoiseScalars,
+    jbyteArray jPermTables, jdoubleArray jOctaveParams, jintArray jChunkXZ,
     jint chunkCount, jint minY, jint cellH, jint cellCountY
 ) {
     auto* ctx = reinterpret_cast<CudaWorldgenContext*>(handle);
@@ -843,6 +1172,12 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     jsize gradYCount = env->GetArrayLength(jGradYBounds);
     jsize gradValCount = env->GetArrayLength(jGradValues);
     jsize clampCount = env->GetArrayLength(jClampBounds);
+    jsize rangeCount = env->GetArrayLength(jRangeBounds);
+    jsize noiseEntryCount = env->GetArrayLength(jNoiseEntries);
+    jsize noiseScalarCount = env->GetArrayLength(jNoiseScalars);
+    jsize permCount = env->GetArrayLength(jPermTables);
+    jsize octParamCount = env->GetArrayLength(jOctaveParams);
+    jsize chunkXzCount = env->GetArrayLength(jChunkXZ);
     uint32_t totalPoints = static_cast<uint32_t>(chunkCount) * 25u * static_cast<uint32_t>(cellCountY);
 
     std::lock_guard<std::mutex> lock(ctx->mtx);
@@ -871,6 +1206,17 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         }
         return devPtr;
     };
+    auto allocAndUploadByte = [&](jbyteArray arr, jsize len) -> CUdeviceptr {
+        size_t bytes = static_cast<size_t>(len > 0 ? len : 1);
+        CUdeviceptr devPtr = 0;
+        ctx->api.cuMemAlloc_v2(&devPtr, bytes);
+        if (len > 0) {
+            jbyte* ptr = env->GetByteArrayElements(arr, nullptr);
+            ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            env->ReleaseByteArrayElements(arr, ptr, JNI_ABORT);
+        }
+        return devPtr;
+    };
 
     CUdeviceptr d_opcodes = allocAndUploadInt(jOpcodes, instCount);
     CUdeviceptr d_operands = allocAndUploadInt(jOperands, instCount);
@@ -878,6 +1224,12 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     CUdeviceptr d_gradY = allocAndUploadInt(jGradYBounds, gradYCount);
     CUdeviceptr d_gradV = allocAndUploadDouble(jGradValues, gradValCount);
     CUdeviceptr d_clamps = allocAndUploadDouble(jClampBounds, clampCount);
+    CUdeviceptr d_ranges = allocAndUploadDouble(jRangeBounds, rangeCount);
+    CUdeviceptr d_noiseEntries = allocAndUploadInt(jNoiseEntries, noiseEntryCount);
+    CUdeviceptr d_noiseScalars = allocAndUploadDouble(jNoiseScalars, noiseScalarCount);
+    CUdeviceptr d_permTables = allocAndUploadByte(jPermTables, permCount);
+    CUdeviceptr d_octParams = allocAndUploadDouble(jOctaveParams, octParamCount);
+    CUdeviceptr d_chunkXZ = allocAndUploadInt(jChunkXZ, chunkXzCount);
 
     CUdeviceptr d_out = 0;
     size_t outBytes = sizeof(float) * totalPoints;
@@ -891,7 +1243,9 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
 
     void* args[] = {
         &chunkCountU32, &instCountU32, &minYI32, &cellHI32, &cellCountYU32,
-        &d_opcodes, &d_operands, &d_constants, &d_gradY, &d_gradV, &d_clamps, &d_out
+        &d_opcodes, &d_operands, &d_constants, &d_gradY, &d_gradV, &d_clamps,
+        &d_ranges, &d_noiseEntries, &d_noiseScalars, &d_permTables, &d_octParams, &d_chunkXZ,
+        &d_out
     };
     unsigned int threads = 128;
     unsigned int blocks = (totalPoints + threads - 1) / threads;
@@ -917,6 +1271,12 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     ctx->api.cuMemFree_v2(d_gradY);
     ctx->api.cuMemFree_v2(d_gradV);
     ctx->api.cuMemFree_v2(d_clamps);
+    ctx->api.cuMemFree_v2(d_ranges);
+    ctx->api.cuMemFree_v2(d_noiseEntries);
+    ctx->api.cuMemFree_v2(d_noiseScalars);
+    ctx->api.cuMemFree_v2(d_permTables);
+    ctx->api.cuMemFree_v2(d_octParams);
+    ctx->api.cuMemFree_v2(d_chunkXZ);
     ctx->api.cuMemFree_v2(d_out);
     return jOut;
 }

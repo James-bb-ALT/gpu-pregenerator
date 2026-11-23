@@ -9,6 +9,7 @@
     "NoiseChunkMixin",
     "NoiseInterpolatorAccessor",
     "density.Ap2Accessor",
+    "density.BlendDensityAccessor",
     "density.ClampAccessor",
     "density.ConstantAccessor",
     "density.MappedAccessor",

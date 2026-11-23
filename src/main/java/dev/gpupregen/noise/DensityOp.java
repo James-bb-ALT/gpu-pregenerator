@@ -33,6 +33,7 @@ public final class DensityOp {
     public static final int OP_WEIRD_SCALED_T2 = 25;
     public static final int OP_STORE_VAR = 26;
     public static final int OP_SPLINE_EVAL = 27;
+    public static final int OP_RECIPROCAL = 28;
 
     private DensityOp() {
     }

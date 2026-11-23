@@ -340,6 +340,9 @@ IR_LOOP:
     // OP_SPLINE_EVAL = 27
     setp.eq.s32 %p2, %r19, 27;
     @%p2 bra OP_27;
+    // OP_RECIPROCAL = 28
+    setp.eq.s32 %p2, %r19, 28;
+    @%p2 bra OP_28;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -1123,6 +1126,17 @@ SPLINE_LINEAR_EXTEND:
 SPLINE_DONE:
     cvt.f64.f32 %fd1, %f10;
     bra PUSH_FD1;
+
+OP_28: // OP_RECIPROCAL: 1.0 / v
+    sub.u32 %r13, %r17, 1;
+    cvt.u64.u32 %rd13, %r13;
+    shl.b64 %rd13, %rd13, 3;
+    mov.u64 %rd21, l_stack;
+    add.u64 %rd21, %rd21, %rd13;
+    ld.local.f64 %fd2, [%rd21];
+    div.rn.f64 %fd1, 0d3FF0000000000000, %fd2;
+    st.local.f64 [%rd21], %fd1;
+    bra IR_NEXT;
 
 PUSH_FD1:
     cvt.u64.u32 %rd12, %r17;

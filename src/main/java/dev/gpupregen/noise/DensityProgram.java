@@ -272,6 +272,7 @@ public final class DensityProgram {
                 }
                 case DensityOp.OP_STORE_VAR -> vars[arg] = stack[--sp];
                 case DensityOp.OP_SPLINE_EVAL -> stack[sp++] = evaluateSpline(arg, vars);
+                case DensityOp.OP_RECIPROCAL -> stack[sp - 1] = 1.0 / stack[sp - 1];
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;

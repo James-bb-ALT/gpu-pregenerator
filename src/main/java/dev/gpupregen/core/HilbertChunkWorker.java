@@ -71,9 +71,8 @@ public final class HilbertChunkWorker {
         this.cellCountY = Math.max(1, (level.getHeight() / 8) + 1);
 
         DensityProgram compiled = null;
-        if (chunkSource.getGenerator() instanceof NoiseBasedChunkGenerator noiseGen) {
-            compiled = DensityCompiler.compile(
-                    noiseGen.generatorSettings().value().noiseRouter().finalDensity());
+        if (chunkSource.getGenerator() instanceof NoiseBasedChunkGenerator) {
+            compiled = DensityCompiler.compile(chunkSource.randomState().router().finalDensity());
             GpuPregenMod.LOGGER.info(
                     "Compiled Overworld finalDensity AST: instructions={}, maxStack={}, pureGpu={}",
                     compiled.getInstructionCount(), compiled.getMaxStackDepth(), compiled.isPureGpuCompatible());

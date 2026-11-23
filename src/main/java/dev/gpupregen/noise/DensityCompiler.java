@@ -2,6 +2,7 @@ package dev.gpupregen.noise;
 
 import dev.gpupregen.GpuPregenMod;
 import dev.gpupregen.mixin.density.Ap2Accessor;
+import dev.gpupregen.mixin.density.BlendDensityAccessor;
 import dev.gpupregen.mixin.density.ClampAccessor;
 import dev.gpupregen.mixin.density.ConstantAccessor;
 import dev.gpupregen.mixin.density.MappedAccessor;
@@ -99,6 +100,10 @@ public final class DensityCompiler {
         }
         if (node instanceof DensityFunctions.BeardifierOrMarker) {
             emitConst(0.0);
+            return;
+        }
+        if (node instanceof BlendDensityAccessor bd) {
+            emitNode(bd.gpuPregen$input());
             return;
         }
         if (node instanceof ConstantAccessor c) {
@@ -262,6 +267,12 @@ public final class DensityCompiler {
             return;
         }
 
+        if (node.getClass().getName().startsWith("dev.worldgen.tectonic.worldgen.densityfunction.")) {
+            if (tryCompileTectonicNode(node, simpleName)) {
+                return;
+            }
+        }
+
         // Fallback for any custom/unsupported DensityFunctions
         pureGpuCompatible = false;
         if (loggedUnsupported.size() < 8 && loggedUnsupported.add(node.getClass().getName())) {
@@ -270,6 +281,66 @@ public final class DensityCompiler {
         int idx = fallbackNodes.size();
         fallbackNodes.add(node);
         emit(DensityOp.OP_FALLBACK_NODE, idx, +1);
+    }
+
+    private boolean tryCompileTectonicNode(DensityFunction node, String simpleName) {
+        try {
+            Class<?> cls = node.getClass();
+            switch (simpleName) {
+                case "ConfigConstant" -> {
+                    double value = (double) cls.getMethod("value").invoke(node);
+                    emitConst(value);
+                    return true;
+                }
+                case "ConfigClamp" -> {
+                    DensityFunction input = (DensityFunction) cls.getMethod("input").invoke(node);
+                    DensityFunction minFn = (DensityFunction) cls.getMethod("min").invoke(node);
+                    DensityFunction maxFn = (DensityFunction) cls.getMethod("max").invoke(node);
+                    emitNode(input);
+                    emitNode(maxFn);
+                    emit(DensityOp.OP_MIN, 0, -1);
+                    emitNode(minFn);
+                    emit(DensityOp.OP_MAX, 0, -1);
+                    return true;
+                }
+                case "Invert" -> {
+                    DensityFunction input = (DensityFunction) cls.getMethod("input").invoke(node);
+                    emitNode(input);
+                    emit(DensityOp.OP_RECIPROCAL, 0, 0);
+                    return true;
+                }
+                case "ConfigNoise" -> {
+                    DensityFunction.NoiseHolder holder = (DensityFunction.NoiseHolder) cls.getMethod("noise").invoke(node);
+                    if (holder == null || holder.noise() == null) {
+                        return false;
+                    }
+                    DensityFunction shiftX = (DensityFunction) cls.getMethod("shiftX").invoke(node);
+                    DensityFunction shiftZ = (DensityFunction) cls.getMethod("shiftZ").invoke(node);
+                    double scale = (double) cls.getMethod("scale").invoke(node);
+                    double multiplier = (double) cls.getMethod("multiplier").invoke(node);
+                    double offset = (double) cls.getMethod("offset").invoke(node);
+                    int slot = noisePool.addNormalNoise(holder.noise(), scale, 0.0);
+                    if (slot < 0) {
+                        return false;
+                    }
+                    emitNode(shiftX);
+                    emitConst(0.0);
+                    emitNode(shiftZ);
+                    emit(DensityOp.OP_SHIFTED_NOISE, slot, -2);
+                    emitConst(multiplier);
+                    emit(DensityOp.OP_MUL, 0, -1);
+                    emitConst(offset);
+                    emit(DensityOp.OP_ADD, 0, -1);
+                    return true;
+                }
+                default -> {
+                    return false;
+                }
+            }
+        } catch (Throwable t) {
+            GpuPregenMod.LOGGER.debug("Tectonic node {} fallback: {}", simpleName, t.getMessage());
+            return false;
+        }
     }
 
     private void emitConst(double value) {

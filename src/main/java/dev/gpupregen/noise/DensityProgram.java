@@ -273,6 +273,7 @@ public final class DensityProgram {
                 case DensityOp.OP_STORE_VAR -> vars[arg] = stack[--sp];
                 case DensityOp.OP_SPLINE_EVAL -> stack[sp++] = evaluateSpline(arg, vars);
                 case DensityOp.OP_RECIPROCAL -> stack[sp - 1] = 1.0 / stack[sp - 1];
+                case DensityOp.OP_BLENDED_NOISE -> stack[sp++] = evaluateBlendedNoise(arg, x, y, z);
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -335,6 +336,131 @@ public final class DensityProgram {
         float a = d0 * dt - (v1 - v0);
         float b = -d1 * dt + (v1 - v0);
         return (1.0f - t) * v0 + t * v1 + t * (1.0f - t) * ((1.0f - t) * a + t * b);
+    }
+
+    private double evaluateBlendedNoise(int slotIdx, int x, int y, int z) {
+        int eBase = slotIdx * 4;
+        int octaveStart = noiseEntries[eBase];
+        int scalarIdx = noiseEntries[eBase + 2];
+
+        double xzMult = noiseScalars[scalarIdx];
+        double yMult = noiseScalars[scalarIdx + 1];
+        double xzFactor = noiseScalars[scalarIdx + 2];
+        double yFactor = noiseScalars[scalarIdx + 3];
+        double smearScaleMult = noiseScalars[scalarIdx + 4];
+
+        double d0 = x * xzMult;
+        double d1 = y * yMult;
+        double d2 = z * xzMult;
+        double d3 = d0 / xzFactor;
+        double d4 = d1 / yFactor;
+        double d5 = d2 / xzFactor;
+        double d6 = yMult * smearScaleMult;
+        double d7 = d6 / yFactor;
+
+        double mainVal = 0.0;
+        double scaleFactor = 1.0;
+        for (int i = 0; i < 8; i++) {
+            int oct = octaveStart + i;
+            int pBase = oct * 5;
+            if (octaveParams[pBase + 3] != 0.0) {
+                mainVal += sampleImprovedNoiseSmeared(oct * 256,
+                        wrap(d3 * scaleFactor) + octaveParams[pBase],
+                        wrap(d4 * scaleFactor) + octaveParams[pBase + 1],
+                        wrap(d5 * scaleFactor) + octaveParams[pBase + 2],
+                        d7 * scaleFactor,
+                        d4 * scaleFactor) / scaleFactor;
+            }
+            scaleFactor /= 2.0;
+        }
+
+        double blend = (mainVal / 10.0 + 1.0) / 2.0;
+        double minVal = 0.0;
+        double maxVal = 0.0;
+        scaleFactor = 1.0;
+        for (int i = 0; i < 16; i++) {
+            if (blend < 1.0) {
+                int oct = octaveStart + 8 + i;
+                int pBase = oct * 5;
+                if (octaveParams[pBase + 3] != 0.0) {
+                    minVal += sampleImprovedNoiseSmeared(oct * 256,
+                            wrap(d0 * scaleFactor) + octaveParams[pBase],
+                            wrap(d1 * scaleFactor) + octaveParams[pBase + 1],
+                            wrap(d2 * scaleFactor) + octaveParams[pBase + 2],
+                            d6 * scaleFactor,
+                            d1 * scaleFactor) / scaleFactor;
+                }
+            }
+            if (blend > 0.0) {
+                int oct = octaveStart + 24 + i;
+                int pBase = oct * 5;
+                if (octaveParams[pBase + 3] != 0.0) {
+                    maxVal += sampleImprovedNoiseSmeared(oct * 256,
+                            wrap(d0 * scaleFactor) + octaveParams[pBase],
+                            wrap(d1 * scaleFactor) + octaveParams[pBase + 1],
+                            wrap(d2 * scaleFactor) + octaveParams[pBase + 2],
+                            d6 * scaleFactor,
+                            d1 * scaleFactor) / scaleFactor;
+                }
+            }
+            scaleFactor /= 2.0;
+        }
+
+        double a = minVal / 512.0;
+        double b = maxVal / 512.0;
+        if (blend <= 0.0) {
+            return a / 128.0;
+        }
+        if (blend >= 1.0) {
+            return b / 128.0;
+        }
+        return (a + blend * (b - a)) / 128.0;
+    }
+
+    private double sampleImprovedNoiseSmeared(int permOffset, double x, double y, double z, double yScale, double yMax) {
+        int ix = (int) Math.floor(x);
+        int iy = (int) Math.floor(y);
+        int iz = (int) Math.floor(z);
+        double fx = x - ix;
+        double fy = y - iy;
+        double fz = z - iz;
+
+        double yShift = 0.0;
+        if (yScale != 0.0) {
+            double clampedY = yMax >= 0.0 && yMax < fy ? yMax : fy;
+            yShift = Math.floor(clampedY / yScale + 1.0e-7) * yScale;
+        }
+
+        double u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+        double v = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+        double w = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
+
+        double fySmeared = fy - yShift;
+
+        int a = p(permOffset, ix) + iy;
+        int aa = p(permOffset, a) + iz;
+        int ab = p(permOffset, a + 1) + iz;
+        int b = p(permOffset, ix + 1) + iy;
+        int ba = p(permOffset, b) + iz;
+        int bb = p(permOffset, b + 1) + iz;
+
+        double g000 = gradDot(p(permOffset, aa), fx, fySmeared, fz);
+        double g100 = gradDot(p(permOffset, ba), fx - 1.0, fySmeared, fz);
+        double g010 = gradDot(p(permOffset, ab), fx, fySmeared - 1.0, fz);
+        double g110 = gradDot(p(permOffset, bb), fx - 1.0, fySmeared - 1.0, fz);
+        double g001 = gradDot(p(permOffset, aa + 1), fx, fySmeared, fz - 1.0);
+        double g101 = gradDot(p(permOffset, ba + 1), fx - 1.0, fySmeared, fz - 1.0);
+        double g011 = gradDot(p(permOffset, ab + 1), fx, fySmeared - 1.0, fz - 1.0);
+        double g111 = gradDot(p(permOffset, bb + 1), fx - 1.0, fySmeared - 1.0, fz - 1.0);
+
+        double x00 = g000 + u * (g100 - g000);
+        double x10 = g010 + u * (g110 - g010);
+        double x01 = g001 + u * (g101 - g001);
+        double x11 = g011 + u * (g111 - g011);
+
+        double y0 = x00 + v * (x10 - x00);
+        double y1 = x01 + v * (x11 - x01);
+        return y0 + w * (y1 - y0);
     }
 
     private double evaluateNormalNoise(int slotIdx, int x, int y, int z, double shiftX, double shiftY, double shiftZ) {

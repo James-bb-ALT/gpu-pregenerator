@@ -185,8 +185,8 @@ static const char* SMOKE_PTX_2 = R"PTX(
     .param .u64 param_outDensities
 )
 {
-    .local .f64 l_stack[32];
-    .local .f64 l_vars[32];
+    .local .f64 l_stack[64];
+    .local .f64 l_vars[64];
     .local .s32 s_ref[12];
     .local .s32 s_state[12];
     .local .s32 s_idx[12];
@@ -343,6 +343,9 @@ IR_LOOP:
     // OP_RECIPROCAL = 28
     setp.eq.s32 %p2, %r19, 28;
     @%p2 bra OP_28;
+    // OP_BLENDED_NOISE = 29
+    setp.eq.s32 %p2, %r19, 29;
+    @%p2 bra OP_29;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -941,7 +944,15 @@ GRAD_RET:
     setp.eq.u32 %p3, %r47, 4; @%p3 bra CORNER_4_RET;
     setp.eq.u32 %p3, %r47, 5; @%p3 bra CORNER_5_RET;
     setp.eq.u32 %p3, %r47, 6; @%p3 bra CORNER_6_RET;
-    bra CORNER_7_RET;
+    setp.eq.u32 %p3, %r47, 7; @%p3 bra CORNER_7_RET;
+    setp.eq.u32 %p3, %r47, 8; @%p3 bra BN_C0;
+    setp.eq.u32 %p3, %r47, 9; @%p3 bra BN_C1;
+    setp.eq.u32 %p3, %r47, 10; @%p3 bra BN_C2;
+    setp.eq.u32 %p3, %r47, 11; @%p3 bra BN_C3;
+    setp.eq.u32 %p3, %r47, 12; @%p3 bra BN_C4;
+    setp.eq.u32 %p3, %r47, 13; @%p3 bra BN_C5;
+    setp.eq.u32 %p3, %r47, 14; @%p3 bra BN_C6;
+    bra BN_C7;
 
 NOISE_DONE:
     mul.rn.f64 %fd1, %fd16, %fd10;
@@ -1137,6 +1148,193 @@ OP_28: // OP_RECIPROCAL: 1.0 / v
     div.rn.f64 %fd1, 0d3FF0000000000000, %fd2;
     st.local.f64 [%rd21], %fd1;
     bra IR_NEXT;
+)PTX";
+static const char* SMOKE_PTX_5 = R"PTX(
+OP_29: // OP_BLENDED_NOISE(slotIdx = %r12)
+    shl.b32 %r28, %r12, 2;
+    cvt.u64.u32 %rd12, %r28; shl.b64 %rd12, %rd12, 2; add.u64 %rd13, %rd26, %rd12;
+    ld.global.s32 %r29, [%rd13+0]; // octaveStart
+    ld.global.s32 %r31, [%rd13+8]; // scalarIdx
+    cvt.u64.u32 %rd14, %r31; shl.b64 %rd14, %rd14, 3; add.u64 %rd15, %rd27, %rd14;
+    ld.global.f64 %fd10, [%rd15+0];  // xzMult
+    ld.global.f64 %fd11, [%rd15+8];  // yMult
+    ld.global.f64 %fd12, [%rd15+16]; // xzFactor
+    ld.global.f64 %fd13, [%rd15+24]; // yFactor
+    ld.global.f64 %fd14, [%rd15+32]; // smearScaleMult
+
+    cvt.rn.f64.s32 %fd2, %r26; mul.rn.f64 %fd15, %fd2, %fd10;
+    cvt.rn.f64.s32 %fd2, %r16; mul.rn.f64 %fd16, %fd2, %fd11;
+    cvt.rn.f64.s32 %fd2, %r27; mul.rn.f64 %fd17, %fd2, %fd10;
+
+    div.rn.f64 %fd18, %fd15, %fd12;
+    div.rn.f64 %fd19, %fd16, %fd13;
+    div.rn.f64 %fd20, %fd17, %fd12;
+    mul.rn.f64 %fd6, %fd11, %fd14;
+    div.rn.f64 %fd7, %fd6, %fd13;
+
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d3FF0000000000000;
+    mov.u32 %r32, 0;
+BN_MAIN_LOOP:
+    setp.ge.u32 %p3, %r32, 8;
+    @%p3 bra BN_MAIN_DONE;
+    add.u32 %r33, %r29, %r32;
+    mul.lo.u32 %r34, %r33, 5; cvt.u64.u32 %rd16, %r34; shl.b64 %rd16, %rd16, 3; add.u64 %rd17, %rd29, %rd16;
+    ld.global.f64 %fd21, [%rd17+24];
+    setp.eq.f64 %p3, %fd21, 0d0000000000000000;
+    @%p3 bra BN_MAIN_NEXT;
+    ld.global.f64 %fd22, [%rd17+0]; ld.global.f64 %fd23, [%rd17+8]; ld.global.f64 %fd24, [%rd17+16];
+    mul.rn.f64 %fd25, %fd18, %fd9; div.rn.f64 %fd2, %fd25, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd25, %fd25, %fd2; add.rn.f64 %fd22, %fd25, %fd22;
+    mul.rn.f64 %fd26, %fd19, %fd9; div.rn.f64 %fd2, %fd26, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd26, %fd26, %fd2; add.rn.f64 %fd23, %fd26, %fd23;
+    mul.rn.f64 %fd27, %fd20, %fd9; div.rn.f64 %fd2, %fd27, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd27, %fd27, %fd2; add.rn.f64 %fd24, %fd27, %fd24;
+    mul.rn.f64 %fd28, %fd7, %fd9;
+    mul.rn.f64 %fd29, %fd19, %fd9;
+    mov.u32 %r49, 0;
+    bra BN_SAMPLE_SMEARED;
+BN_MAIN_RET:
+    div.rn.f64 %fd2, %fd32, %fd9;
+    add.rn.f64 %fd8, %fd8, %fd2;
+BN_MAIN_NEXT:
+    mul.rn.f64 %fd9, %fd9, 0d3FE0000000000000;
+    add.u32 %r32, %r32, 1;
+    bra BN_MAIN_LOOP;
+
+BN_MAIN_DONE:
+    div.rn.f64 %fd8, %fd8, 0d4024000000000000;
+    add.rn.f64 %fd8, %fd8, 0d3FF0000000000000;
+    mul.rn.f64 %fd8, %fd8, 0d3FE0000000000000;
+
+    mov.f64 %fd18, 0d0000000000000000;
+    mov.f64 %fd19, 0d0000000000000000;
+    mov.f64 %fd9, 0d3FF0000000000000;
+    mov.u32 %r32, 0;
+BN_LIMIT_LOOP:
+    setp.ge.u32 %p3, %r32, 16;
+    @%p3 bra BN_LIMIT_DONE;
+    setp.ge.f64 %p3, %fd8, 0d3FF0000000000000;
+    @%p3 bra BN_TRY_MAX;
+    add.u32 %r33, %r29, 8; add.u32 %r33, %r33, %r32;
+    mul.lo.u32 %r34, %r33, 5; cvt.u64.u32 %rd16, %r34; shl.b64 %rd16, %rd16, 3; add.u64 %rd17, %rd29, %rd16;
+    ld.global.f64 %fd21, [%rd17+24];
+    setp.eq.f64 %p3, %fd21, 0d0000000000000000;
+    @%p3 bra BN_TRY_MAX;
+    ld.global.f64 %fd22, [%rd17+0]; ld.global.f64 %fd23, [%rd17+8]; ld.global.f64 %fd24, [%rd17+16];
+    mul.rn.f64 %fd25, %fd15, %fd9; div.rn.f64 %fd2, %fd25, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd25, %fd25, %fd2; add.rn.f64 %fd22, %fd25, %fd22;
+    mul.rn.f64 %fd26, %fd16, %fd9; div.rn.f64 %fd2, %fd26, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd26, %fd26, %fd2; add.rn.f64 %fd23, %fd26, %fd23;
+    mul.rn.f64 %fd27, %fd17, %fd9; div.rn.f64 %fd2, %fd27, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd27, %fd27, %fd2; add.rn.f64 %fd24, %fd27, %fd24;
+    mul.rn.f64 %fd28, %fd6, %fd9;
+    mul.rn.f64 %fd29, %fd16, %fd9;
+    mov.u32 %r49, 1;
+    bra BN_SAMPLE_SMEARED;
+BN_MIN_RET:
+    div.rn.f64 %fd2, %fd32, %fd9;
+    add.rn.f64 %fd18, %fd18, %fd2;
+
+BN_TRY_MAX:
+    setp.le.f64 %p3, %fd8, 0d0000000000000000;
+    @%p3 bra BN_LIMIT_NEXT;
+    add.u32 %r33, %r29, 24; add.u32 %r33, %r33, %r32;
+    mul.lo.u32 %r34, %r33, 5; cvt.u64.u32 %rd16, %r34; shl.b64 %rd16, %rd16, 3; add.u64 %rd17, %rd29, %rd16;
+    ld.global.f64 %fd21, [%rd17+24];
+    setp.eq.f64 %p3, %fd21, 0d0000000000000000;
+    @%p3 bra BN_LIMIT_NEXT;
+    ld.global.f64 %fd22, [%rd17+0]; ld.global.f64 %fd23, [%rd17+8]; ld.global.f64 %fd24, [%rd17+16];
+    mul.rn.f64 %fd25, %fd15, %fd9; div.rn.f64 %fd2, %fd25, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd25, %fd25, %fd2; add.rn.f64 %fd22, %fd25, %fd22;
+    mul.rn.f64 %fd26, %fd16, %fd9; div.rn.f64 %fd2, %fd26, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd26, %fd26, %fd2; add.rn.f64 %fd23, %fd26, %fd23;
+    mul.rn.f64 %fd27, %fd17, %fd9; div.rn.f64 %fd2, %fd27, 0d4180000000000000; add.rn.f64 %fd2, %fd2, 0d3FE0000000000000; cvt.rmi.f64.f64 %fd2, %fd2; mul.rn.f64 %fd2, %fd2, 0d4180000000000000; sub.rn.f64 %fd27, %fd27, %fd2; add.rn.f64 %fd24, %fd27, %fd24;
+    mul.rn.f64 %fd28, %fd6, %fd9;
+    mul.rn.f64 %fd29, %fd16, %fd9;
+    mov.u32 %r49, 2;
+    bra BN_SAMPLE_SMEARED;
+BN_MAX_RET:
+    div.rn.f64 %fd2, %fd32, %fd9;
+    add.rn.f64 %fd19, %fd19, %fd2;
+
+BN_LIMIT_NEXT:
+    mul.rn.f64 %fd9, %fd9, 0d3FE0000000000000;
+    add.u32 %r32, %r32, 1;
+    bra BN_LIMIT_LOOP;
+
+BN_LIMIT_DONE:
+    div.rn.f64 %fd18, %fd18, 0d4080000000000000;
+    div.rn.f64 %fd19, %fd19, 0d4080000000000000;
+    setp.le.f64 %p3, %fd8, 0d0000000000000000;
+    @%p3 mov.f64 %fd1, %fd18;
+    @%p3 bra BN_SCALE_OUT;
+    setp.ge.f64 %p3, %fd8, 0d3FF0000000000000;
+    @%p3 mov.f64 %fd1, %fd19;
+    @%p3 bra BN_SCALE_OUT;
+    sub.rn.f64 %fd2, %fd19, %fd18;
+    mul.rn.f64 %fd2, %fd2, %fd8;
+    add.rn.f64 %fd1, %fd18, %fd2;
+BN_SCALE_OUT:
+    div.rn.f64 %fd1, %fd1, 0d4060000000000000;
+    bra PUSH_FD1;
+
+BN_SAMPLE_SMEARED:
+    cvt.rmi.f64.f64 %fd2, %fd22; sub.rn.f64 %fd22, %fd22, %fd2; cvt.rni.s32.f64 %r35, %fd2;
+    cvt.rmi.f64.f64 %fd2, %fd23; sub.rn.f64 %fd23, %fd23, %fd2; cvt.rni.s32.f64 %r36, %fd2;
+    cvt.rmi.f64.f64 %fd2, %fd24; sub.rn.f64 %fd24, %fd24, %fd2; cvt.rni.s32.f64 %r37, %fd2;
+    mov.f64 %fd25, 0d0000000000000000;
+    setp.eq.f64 %p3, %fd28, 0d0000000000000000;
+    @%p3 bra BN_NO_YSHIFT;
+    setp.ge.f64 %p3, %fd29, 0d0000000000000000;
+    setp.lt.f64 %p4, %fd29, %fd23;
+    and.pred %p5, %p3, %p4;
+    selp.f64 %fd2, %fd29, %fd23, %p5;
+    div.rn.f64 %fd2, %fd2, %fd28;
+    add.rn.f64 %fd2, %fd2, 0d3E7AD7F29ABCAF48;
+    cvt.rmi.f64.f64 %fd2, %fd2;
+    mul.rn.f64 %fd25, %fd2, %fd28;
+BN_NO_YSHIFT:
+    mul.rn.f64 %fd28, %fd22, 0d4018000000000000; sub.rn.f64 %fd28, %fd28, 0d402E000000000000; mul.rn.f64 %fd28, %fd28, %fd22; add.rn.f64 %fd28, %fd28, 0d4024000000000000; mul.rn.f64 %fd2, %fd22, %fd22; mul.rn.f64 %fd2, %fd2, %fd22; mul.rn.f64 %fd28, %fd2, %fd28;
+    mul.rn.f64 %fd29, %fd23, 0d4018000000000000; sub.rn.f64 %fd29, %fd29, 0d402E000000000000; mul.rn.f64 %fd29, %fd29, %fd23; add.rn.f64 %fd29, %fd29, 0d4024000000000000; mul.rn.f64 %fd2, %fd23, %fd23; mul.rn.f64 %fd2, %fd2, %fd23; mul.rn.f64 %fd29, %fd2, %fd29;
+    mul.rn.f64 %fd30, %fd24, 0d4018000000000000; sub.rn.f64 %fd30, %fd30, 0d402E000000000000; mul.rn.f64 %fd30, %fd30, %fd24; add.rn.f64 %fd30, %fd30, 0d4024000000000000; mul.rn.f64 %fd2, %fd24, %fd24; mul.rn.f64 %fd2, %fd2, %fd24; mul.rn.f64 %fd30, %fd2, %fd30;
+    sub.rn.f64 %fd23, %fd23, %fd25;
+    cvt.u64.u32 %rd30, %r33; shl.b64 %rd30, %rd30, 8; add.u64 %rd30, %rd28, %rd30;
+    and.b32 %r38, %r35, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r38, [%rd31];
+    add.s32 %r39, %r35, 1; and.b32 %r39, %r39, 255; cvt.u64.u32 %rd31, %r39; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r39, [%rd31];
+    add.s32 %r40, %r38, %r36; add.s32 %r41, %r39, %r36;
+    and.b32 %r38, %r40, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r38, [%rd31]; add.s32 %r42, %r38, %r37;
+    add.s32 %r38, %r40, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r38, [%rd31]; add.s32 %r43, %r38, %r37;
+    and.b32 %r38, %r41, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r38, [%rd31]; add.s32 %r44, %r38, %r37;
+    add.s32 %r38, %r41, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r38, [%rd31]; add.s32 %r45, %r38, %r37;
+    mov.f64 %fd26, %fd24;
+    mov.f64 %fd24, %fd23;
+    and.b32 %r38, %r42, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; mov.f64 %fd4, %fd24; mov.f64 %fd5, %fd26; mov.u32 %r47, 8; bra GRAD_DISPATCH;
+BN_C0: mov.f64 %fd32, %fd2;
+    and.b32 %r38, %r44, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; mov.f64 %fd4, %fd24; mov.f64 %fd5, %fd26; mov.u32 %r47, 9; bra GRAD_DISPATCH;
+BN_C1: mov.f64 %fd33, %fd2;
+    and.b32 %r38, %r43, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; mov.f64 %fd5, %fd26; mov.u32 %r47, 10; bra GRAD_DISPATCH;
+BN_C2: mov.f64 %fd34, %fd2;
+    and.b32 %r38, %r45, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; mov.f64 %fd5, %fd26; mov.u32 %r47, 11; bra GRAD_DISPATCH;
+BN_C3: mov.f64 %fd35, %fd2;
+    add.s32 %r38, %r42, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; mov.f64 %fd4, %fd24; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000; mov.u32 %r47, 12; bra GRAD_DISPATCH;
+BN_C4: mov.f64 %fd36, %fd2;
+    add.s32 %r38, %r44, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; mov.f64 %fd4, %fd24; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000; mov.u32 %r47, 13; bra GRAD_DISPATCH;
+BN_C5: mov.f64 %fd37, %fd2;
+    add.s32 %r38, %r43, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    mov.f64 %fd3, %fd22; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000; mov.u32 %r47, 14; bra GRAD_DISPATCH;
+BN_C6: mov.f64 %fd38, %fd2;
+    add.s32 %r38, %r45, 1; and.b32 %r38, %r38, 255; cvt.u64.u32 %rd31, %r38; add.u64 %rd31, %rd30, %rd31; ld.global.u8 %r46, [%rd31];
+    sub.rn.f64 %fd3, %fd22, 0d3FF0000000000000; sub.rn.f64 %fd4, %fd24, 0d3FF0000000000000; sub.rn.f64 %fd5, %fd26, 0d3FF0000000000000; mov.u32 %r47, 15; bra GRAD_DISPATCH;
+BN_C7: mov.f64 %fd39, %fd2;
+    sub.rn.f64 %fd2, %fd33, %fd32; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd32, %fd32, %fd2;
+    sub.rn.f64 %fd2, %fd35, %fd34; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd34, %fd34, %fd2;
+    sub.rn.f64 %fd2, %fd37, %fd36; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd36, %fd36, %fd2;
+    sub.rn.f64 %fd2, %fd39, %fd38; mul.rn.f64 %fd2, %fd2, %fd28; add.rn.f64 %fd38, %fd38, %fd2;
+    sub.rn.f64 %fd2, %fd34, %fd32; mul.rn.f64 %fd2, %fd2, %fd29; add.rn.f64 %fd32, %fd32, %fd2;
+    sub.rn.f64 %fd2, %fd38, %fd36; mul.rn.f64 %fd2, %fd2, %fd29; add.rn.f64 %fd36, %fd36, %fd2;
+    sub.rn.f64 %fd2, %fd36, %fd32; mul.rn.f64 %fd2, %fd2, %fd30; add.rn.f64 %fd32, %fd32, %fd2;
+    setp.eq.u32 %p3, %r49, 0; @%p3 bra BN_MAIN_RET;
+    setp.eq.u32 %p3, %r49, 1; @%p3 bra BN_MIN_RET;
+    bra BN_MAX_RET;
 
 PUSH_FD1:
     cvt.u64.u32 %rd12, %r17;
@@ -1270,7 +1468,7 @@ JNIEXPORT jlong JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_createContext(
     char jitErr[4096] = {};
     int jitOpts[] = { 5 /* CU_JIT_ERROR_LOG_BUFFER */, 6 /* CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES */ };
     void* jitVals[] = { jitErr, reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(jitErr))) };
-    std::string fullPtx = std::string(SMOKE_PTX_1) + SMOKE_PTX_2 + SMOKE_PTX_3 + SMOKE_PTX_4;
+    std::string fullPtx = std::string(SMOKE_PTX_1) + SMOKE_PTX_2 + SMOKE_PTX_3 + SMOKE_PTX_4 + SMOKE_PTX_5;
     CUresult modRes = ctx->api.cuModuleLoadDataEx(&ctx->module, fullPtx.c_str(), 2, jitOpts, jitVals);
     if (modRes != CUDA_SUCCESS) {
         fprintf(stderr, "[cuda_worldgen] cuModuleLoadDataEx failed (%d): %s\n", modRes, jitErr);

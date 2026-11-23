@@ -3,9 +3,11 @@ package dev.gpupregen.noise;
 import dev.gpupregen.GpuPregenMod;
 import dev.gpupregen.mixin.density.Ap2Accessor;
 import dev.gpupregen.mixin.density.BlendDensityAccessor;
+import dev.gpupregen.mixin.density.BlendedNoiseAccessor;
 import dev.gpupregen.mixin.density.ClampAccessor;
 import dev.gpupregen.mixin.density.ConstantAccessor;
 import dev.gpupregen.mixin.density.MappedAccessor;
+import dev.gpupregen.mixin.density.MulOrAddAccessor;
 import dev.gpupregen.mixin.density.NoiseAccessor;
 import dev.gpupregen.mixin.density.RangeChoiceAccessor;
 import dev.gpupregen.mixin.density.ShiftAAccessor;
@@ -126,6 +128,32 @@ public final class DensityCompiler {
             clampBounds.add(cl.gpuPregen$maxValue());
             emit(DensityOp.OP_CLAMP, idx, 0);
             return;
+        }
+        if (node instanceof MulOrAddAccessor moa) {
+            KeyDispatchDataCodec<? extends DensityFunction> c = node.codec();
+            int op = (c == CODEC_MUL) ? DensityOp.OP_MUL : (c == CODEC_ADD ? DensityOp.OP_ADD : -1);
+            if (op != -1) {
+                emitNode(moa.gpuPregen$input());
+                emitConst(moa.gpuPregen$argument());
+                emit(op, 0, -1);
+                return;
+            }
+        }
+        if (node instanceof BlendedNoiseAccessor bn) {
+            int slot = noisePool.addBlendedNoise(
+                    bn.gpuPregen$mainNoise(),
+                    bn.gpuPregen$minLimitNoise(),
+                    bn.gpuPregen$maxLimitNoise(),
+                    bn.gpuPregen$xzMultiplier(),
+                    bn.gpuPregen$yMultiplier(),
+                    bn.gpuPregen$xzFactor(),
+                    bn.gpuPregen$yFactor(),
+                    bn.gpuPregen$smearScaleMultiplier()
+            );
+            if (slot >= 0) {
+                emit(DensityOp.OP_BLENDED_NOISE, slot, +1);
+                return;
+            }
         }
         if (node instanceof Ap2Accessor ap2) {
             KeyDispatchDataCodec<? extends DensityFunction> c = node.codec();

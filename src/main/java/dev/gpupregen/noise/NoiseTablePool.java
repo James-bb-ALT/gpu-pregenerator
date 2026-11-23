@@ -54,6 +54,73 @@ public final class NoiseTablePool {
         }
     }
 
+    /**
+     * Registers a BlendedNoise (mainNoise 8 octaves, minLimitNoise 16 octaves, maxLimitNoise 16 octaves)
+     * plus its 5 scalar multipliers [xzMult, yMult, xzFactor, yFactor, smearScaleMult].
+     */
+    public int addBlendedNoise(
+            PerlinNoise mainNoise,
+            PerlinNoise minLimitNoise,
+            PerlinNoise maxLimitNoise,
+            double xzMult,
+            double yMult,
+            double xzFactor,
+            double yFactor,
+            double smearScaleMult
+    ) {
+        if (mainNoise == null || minLimitNoise == null || maxLimitNoise == null) {
+            return -1;
+        }
+        try {
+            int octaveStart = permTables.size();
+            extractPerlinOctavesRaw(mainNoise, 8);
+            extractPerlinOctavesRaw(minLimitNoise, 16);
+            extractPerlinOctavesRaw(maxLimitNoise, 16);
+
+            int scalarIdx = noiseScalars.size();
+            noiseScalars.add(xzMult);
+            noiseScalars.add(yMult);
+            noiseScalars.add(xzFactor);
+            noiseScalars.add(yFactor);
+            noiseScalars.add(smearScaleMult);
+
+            int slotIdx = noiseEntries.size() / 4;
+            noiseEntries.add(octaveStart);
+            noiseEntries.add(40); // 8 + 16 + 16
+            noiseEntries.add(scalarIdx);
+            noiseEntries.add(1); // blended flag
+            return slotIdx;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private void extractPerlinOctavesRaw(PerlinNoise perlin, int count) throws Exception {
+        ImprovedNoise[] levels = readField(perlin, "noiseLevels", ImprovedNoise[].class);
+        if (levels == null) {
+            throw new IllegalStateException("Missing noiseLevels");
+        }
+        for (int i = 0; i < count; i++) {
+            ImprovedNoise imp = i < levels.length ? levels[i] : null;
+            if (imp != null) {
+                byte[] p = readField(imp, "p", byte[].class);
+                permTables.add(p != null && p.length == 256 ? p.clone() : new byte[256]);
+                octaveParams.add(imp.xo);
+                octaveParams.add(imp.yo);
+                octaveParams.add(imp.zo);
+                octaveParams.add(1.0);
+                octaveParams.add(1.0);
+            } else {
+                permTables.add(new byte[256]);
+                octaveParams.add(0.0);
+                octaveParams.add(0.0);
+                octaveParams.add(0.0);
+                octaveParams.add(0.0);
+                octaveParams.add(0.0);
+            }
+        }
+    }
+
     private int registerEntry(int octaveStart, double valueFactor, double xzScale, double yScale) {
         int octaveCount = permTables.size() - octaveStart;
         int scalarIdx = noiseScalars.size();

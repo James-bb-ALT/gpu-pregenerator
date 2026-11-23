@@ -1,0 +1,20 @@
+{
+  "gpu_pregen.button.create_world": "GPU Pregen: %s",
+  "gpu_pregen.button.create_world.off": "GPU Pregen: DESATIVADO",
+  "gpu_pregen.button.create_world.chunks": "%d chunks",
+  "gpu_pregen.screen.options.title": "GPU Pregenerator - Configurar Mundo",
+  "gpu_pregen.screen.options.slider": "Raio de Chunks: %d chunks",
+  "gpu_pregen.screen.options.slider.off": "Raio de Chunks: DESATIVADO (0 chunks)",
+  "gpu_pregen.screen.options.mode.gpu": "Modo de Computação: GPU Padrão (Fallback CPU)",
+  "gpu_pregen.screen.options.mode.cpu": "Modo de Computação: Forçar Apenas CPU",
+  "gpu_pregen.screen.options.stats.total_chunks": "Total de Chunks Completos: %s",
+  "gpu_pregen.screen.options.stats.est_disk": "Espaço Estimado em Disco: ~%s",
+  "gpu_pregen.screen.options.stats.backend": "Backend Detectado: %s",
+  "gpu_pregen.screen.options.preset.off": "OFF",
+  "gpu_pregen.screen.progress.title": "GPU Pregenerator - Gerando Mundo",
+  "gpu_pregen.screen.progress.subtitle": "Executando pré-geração completa de chunks no primeiro launch...",
+  "gpu_pregen.screen.progress.status": "Chunks: %s / %s (%s%%)",
+  "gpu_pregen.screen.progress.speed": "Velocidade: %s chunks/s | Backend: %s",
+  "gpu_pregen.screen.progress.eta": "Tempo Restante: %s",
+  "gpu_pregen.screen.progress.cancel": "Cancelar e Entrar no Mundo"
+}

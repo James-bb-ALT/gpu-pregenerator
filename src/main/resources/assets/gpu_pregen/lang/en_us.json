@@ -1,0 +1,20 @@
+{
+  "gpu_pregen.button.create_world": "GPU Pregen: %s",
+  "gpu_pregen.button.create_world.off": "GPU Pregen: OFF",
+  "gpu_pregen.button.create_world.chunks": "%d chunks",
+  "gpu_pregen.screen.options.title": "GPU Pregenerator - World Setup",
+  "gpu_pregen.screen.options.slider": "Chunk Radius: %d chunks",
+  "gpu_pregen.screen.options.slider.off": "Chunk Radius: OFF (0 chunks)",
+  "gpu_pregen.screen.options.mode.gpu": "Compute Mode: GPU Default (Auto CPU Fallback)",
+  "gpu_pregen.screen.options.mode.cpu": "Compute Mode: Force CPU Only",
+  "gpu_pregen.screen.options.stats.total_chunks": "Total Full Chunks: %s",
+  "gpu_pregen.screen.options.stats.est_disk": "Estimated Disk Size: ~%s",
+  "gpu_pregen.screen.options.stats.backend": "Detected Backend: %s",
+  "gpu_pregen.screen.options.preset.off": "OFF",
+  "gpu_pregen.screen.progress.title": "GPU Pregenerator - Generating World",
+  "gpu_pregen.screen.progress.subtitle": "Running full-chunk pregeneration on first world launch...",
+  "gpu_pregen.screen.progress.status": "Chunks: %s / %s (%s%%)",
+  "gpu_pregen.screen.progress.speed": "Speed: %s chunks/s | Backend: %s",
+  "gpu_pregen.screen.progress.eta": "ETA: %s",
+  "gpu_pregen.screen.progress.cancel": "Cancel & Enter World"
+}

@@ -1,0 +1,17 @@
+{
+  "phase": "0-baseline",
+  "hardware": {
+    "cpu": "AMD Ryzen 7 5700X (8C/16T)",
+    "ram_gb": 32,
+    "gpu": "NVIDIA GeForce RTX 3080 (sm_86, 10240 MiB VRAM)",
+    "driver": "616.92"
+  },
+  "measurements": {
+    "in_game_modpack_full_cps": 6.9,
+    "in_game_modpack_profile": "Optimized fps (Forge 1.20.1, radius=250, 1920 chunks before cancel)",
+    "cpu_density_eval_1024_chunks_ms": 40.43,
+    "opencl_density_eval_1024_chunks_ms": 5.33,
+    "cuda_native_full_cps": null,
+    "notes": "OpenCL density eval only covers simple math/gradient smoke IR; full NoiseRouter + ChunkStatus.FULL still runs on CPU."
+  }
+}

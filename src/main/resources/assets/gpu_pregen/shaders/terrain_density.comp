@@ -1,0 +1,145 @@
+#version 450
+
+// Cross-vendor workgroup size: 64 threads (1 AMD wavefront / 2 NVIDIA warps).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer ProgramOpcodes {
+    int opcodes[];
+};
+
+layout(std430, binding = 1) readonly buffer ProgramOperands {
+    int operands[];
+};
+
+layout(std430, binding = 2) readonly buffer ProgramConstants {
+    float constants[];
+};
+
+layout(std430, binding = 3) readonly buffer ProgramGradients {
+    // Packed as [fromY, toY, fromValBits, toValBits] per gradient
+    int gradYBounds[];
+};
+
+layout(std430, binding = 4) readonly buffer ProgramGradValues {
+    float gradValues[];
+};
+
+layout(std430, binding = 5) readonly buffer ProgramClamps {
+    float clampBounds[];
+};
+
+layout(std430, binding = 6) readonly buffer ChunkCoords {
+    // Packed [cx, cz] pairs
+    int chunkXZ[];
+};
+
+layout(std430, binding = 7) writeonly buffer OutputDensities {
+    float outDensities[];
+};
+
+layout(push_constant) uniform PushParams {
+    uint chunkCount;
+    uint instructionCount;
+    int minY;
+    int cellH;
+    uint cellCountY;
+} params;
+
+// ImprovedNoise (Perlin 3D) helper with standard quintic fade 6t^5 - 15t^4 + 10t^3
+float quinticFade(float t) {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+float evaluateProgram(int blockX, int blockY, int blockZ) {
+    float stack[32];
+    int sp = 0;
+
+    for (uint i = 0u; i < params.instructionCount; i++) {
+        int op = opcodes[i];
+        int arg = operands[i];
+
+        if (op == 1) { // OP_PUSH_CONST
+            stack[sp++] = constants[arg];
+        } else if (op == 2) { // OP_PUSH_Y_GRADIENT
+            int yBase = arg * 2;
+            int fromY = gradYBounds[yBase];
+            int toY = gradYBounds[yBase + 1];
+            float fromVal = gradValues[yBase];
+            float toVal = gradValues[yBase + 1];
+            float val;
+            if (blockY <= fromY) {
+                val = fromVal;
+            } else if (blockY >= toY) {
+                val = toVal;
+            } else {
+                float t = float(blockY - fromY) / float(toY - fromY);
+                val = fromVal + t * (toVal - fromVal);
+            }
+            stack[sp++] = val;
+        } else if (op == 3) { // OP_ADD
+            float b = stack[--sp];
+            stack[sp - 1] += b;
+        } else if (op == 4) { // OP_MUL
+            float b = stack[--sp];
+            stack[sp - 1] *= b;
+        } else if (op == 5) { // OP_MIN
+            float b = stack[--sp];
+            stack[sp - 1] = min(stack[sp - 1], b);
+        } else if (op == 6) { // OP_MAX
+            float b = stack[--sp];
+            stack[sp - 1] = max(stack[sp - 1], b);
+        } else if (op == 7) { // OP_ABS
+            stack[sp - 1] = abs(stack[sp - 1]);
+        } else if (op == 8) { // OP_SQUARE
+            float v = stack[sp - 1];
+            stack[sp - 1] = v * v;
+        } else if (op == 9) { // OP_CUBE
+            float v = stack[sp - 1];
+            stack[sp - 1] = v * v * v;
+        } else if (op == 10) { // OP_HALF_NEGATIVE
+            float v = stack[sp - 1];
+            stack[sp - 1] = v > 0.0 ? v : v * 0.5;
+        } else if (op == 11) { // OP_QUARTER_NEGATIVE
+            float v = stack[sp - 1];
+            stack[sp - 1] = v > 0.0 ? v : v * 0.25;
+        } else if (op == 12) { // OP_SQUEEZE
+            float v = clamp(stack[sp - 1], -1.0, 1.0);
+            stack[sp - 1] = v * 0.5 - (v * v * v) / 24.0;
+        } else if (op == 13) { // OP_CLAMP
+            int bBase = arg * 2;
+            stack[sp - 1] = clamp(stack[sp - 1], clampBounds[bBase], clampBounds[bBase + 1]);
+        } else if (op == 14) { // OP_BLEND_ALPHA
+            stack[sp++] = 1.0;
+        } else if (op == 15) { // OP_BLEND_OFFSET
+            stack[sp++] = 0.0;
+        } else {
+            stack[sp++] = 0.0;
+        }
+    }
+    return sp > 0 ? stack[0] : 0.0;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint pointsPerChunk = 25u * params.cellCountY; // 5 x 5 x cellCountY
+    uint totalPoints = params.chunkCount * pointsPerChunk;
+    if (gid >= totalPoints) {
+        return;
+    }
+
+    uint chunkIdx = gid / pointsPerChunk;
+    uint localIdx = gid - chunkIdx * pointsPerChunk;
+    uint cellY = localIdx % params.cellCountY;
+    uint xzIdx = localIdx / params.cellCountY;
+    uint cellX = xzIdx % 5u;
+    uint cellZ = xzIdx / 5u;
+
+    int cx = chunkXZ[chunkIdx * 2u];
+    int cz = chunkXZ[chunkIdx * 2u + 1u];
+
+    int blockX = (cx << 4) + int(cellX) * 4;
+    int blockY = params.minY + int(cellY) * params.cellH;
+    int blockZ = (cz << 4) + int(cellZ) * 4;
+
+    outDensities[gid] = evaluateProgram(blockX, blockY, blockZ);
+}

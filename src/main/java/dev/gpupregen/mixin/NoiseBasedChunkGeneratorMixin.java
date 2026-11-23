@@ -23,8 +23,8 @@ import java.util.concurrent.Executor;
 @Mixin(NoiseBasedChunkGenerator.class)
 public abstract class NoiseBasedChunkGeneratorMixin {
 
-    @Inject(method = "fillFromNoise", at = @At("HEAD"))
-    private void gpuPregen$onFillFromNoiseHead(
+    @Inject(method = "fillFromNoise", at = @At("RETURN"))
+    private void gpuPregen$onFillFromNoiseReturn(
             Executor executor,
             Blender blender,
             RandomState randomState,

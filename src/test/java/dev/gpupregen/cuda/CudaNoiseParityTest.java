@@ -29,9 +29,12 @@ class CudaNoiseParityTest {
         assertEquals(0, slot);
         assertTrue(pool.getOctaveCount() > 0);
 
+        int weirdSlot = pool.addPerlinNoise(noise, 1.0, 1.0, 1.0);
+        assertEquals(1, weirdSlot);
+
         // Program:
         //   if (noise(x,y,z) in [-0.2, 0.2)) -> yGradient + shiftedNoise(shiftA, shiftB, shift)
-        //   else -> clamp(noise * 2.0, -1.0, 1.0)
+        //   else -> clamp(weirdScaledT1(noise) * 2.0, -1.0, 1.0)
         DensityProgram program = new DensityProgram(
                 new int[]{
                         DensityOp.OP_NOISE_3D,        // 0: condition input
@@ -42,11 +45,12 @@ class CudaNoiseParityTest {
                         DensityOp.OP_SHIFT,           // 5
                         DensityOp.OP_SHIFTED_NOISE,   // 6
                         DensityOp.OP_ADD,             // 7
-                        DensityOp.OP_JUMP,            // 8: jump to 12
+                        DensityOp.OP_JUMP,            // 8: jump to 13
                         DensityOp.OP_NOISE_3D,        // 9
-                        DensityOp.OP_PUSH_CONST,      // 10
-                        DensityOp.OP_MUL,             // 11
-                        DensityOp.OP_CLAMP            // 12
+                        DensityOp.OP_WEIRD_SCALED_T1, // 10
+                        DensityOp.OP_PUSH_CONST,      // 11
+                        DensityOp.OP_MUL,             // 12
+                        DensityOp.OP_CLAMP            // 13
                 },
                 new int[]{
                         slot,
@@ -57,8 +61,9 @@ class CudaNoiseParityTest {
                         slot,
                         slot,
                         0,
-                        12,
+                        13,
                         slot,
+                        weirdSlot,
                         0,
                         0,
                         0
@@ -117,7 +122,10 @@ class CudaNoiseParityTest {
                                 double grad = 1.25 + t * (-1.25 - 1.25);
                                 expectedVal = Math.max(-1.0, Math.min(1.0, grad + shifted));
                             } else {
-                                expectedVal = Math.max(-1.0, Math.min(1.0, mcNoise * 2.0));
+                                double r = mcNoise < -0.5 ? 0.75 : (mcNoise < 0.0 ? 1.0 : (mcNoise < 0.5 ? 1.5 : 2.0));
+                                double invR = 1.0 / r;
+                                double weird = r * Math.abs(noise.getValue(bx * invR, by * invR, bz * invR));
+                                expectedVal = Math.max(-1.0, Math.min(1.0, weird * 2.0));
                             }
                             float expected = (float) expectedVal;
                             float cpuProg = (float) program.evaluate(bx, by, bz, stack);

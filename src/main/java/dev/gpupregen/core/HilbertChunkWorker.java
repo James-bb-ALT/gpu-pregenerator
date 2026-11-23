@@ -137,6 +137,7 @@ public final class HilbertChunkWorker {
     private void precomputeBatchOnGpu(List<HilbertChunkPlanner.ChunkCoord> batch) {
         if (computeEngine == null || finalDensityProgram == null || batch.isEmpty()
                 || !computeEngine.getBackendType().isGpuAccelerated()
+                || !finalDensityProgram.isPureGpuCompatible()
                 || parityValidator.isKernelDisabled()) {
             return;
         }

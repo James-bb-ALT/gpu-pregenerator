@@ -25,6 +25,10 @@ public final class GpuDensityCache {
         }
     }
 
+    public static float[] peek(int cx, int cz) {
+        return CACHE.get(ChunkPos.asLong(cx, cz));
+    }
+
     public static float[] consume(int cx, int cz) {
         float[] data = CACHE.remove(ChunkPos.asLong(cx, cz));
         if (data != null) {

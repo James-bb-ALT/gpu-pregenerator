@@ -213,6 +213,18 @@ public final class DensityProgram {
                     double sx = stack[--sp];
                     stack[sp++] = evaluateNormalNoise(arg, x, y, z, sx, sy, sz);
                 }
+                case DensityOp.OP_WEIRD_SCALED_T1 -> {
+                    double v = stack[--sp];
+                    double r = v < -0.5 ? 0.75 : (v < 0.0 ? 1.0 : (v < 0.5 ? 1.5 : 2.0));
+                    double invR = 1.0 / r;
+                    stack[sp++] = r * Math.abs(evaluateNormalNoiseScaled(arg, x * invR, y * invR, z * invR));
+                }
+                case DensityOp.OP_WEIRD_SCALED_T2 -> {
+                    double v = stack[--sp];
+                    double r = v < -0.75 ? 0.5 : (v < -0.5 ? 0.75 : (v < 0.5 ? 1.0 : (v < 0.75 ? 2.0 : 3.0)));
+                    double invR = 1.0 / r;
+                    stack[sp++] = r * Math.abs(evaluateNormalNoiseScaled(arg, x * invR, y * invR, z * invR));
+                }
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -249,6 +261,20 @@ public final class DensityProgram {
         double sx = x * xzScale + shiftX;
         double sy = y * yScale + shiftY;
         double sz = z * xzScale + shiftZ;
+
+        return evaluateNormalNoiseRaw(octaveStart, octaveCount, valueFactor, sx, sy, sz);
+    }
+
+    private double evaluateNormalNoiseScaled(int slotIdx, double sx, double sy, double sz) {
+        int eBase = slotIdx * 4;
+        int octaveStart = noiseEntries[eBase];
+        int octaveCount = noiseEntries[eBase + 1];
+        int scalarIdx = noiseEntries[eBase + 2];
+        double valueFactor = noiseScalars[scalarIdx];
+        return evaluateNormalNoiseRaw(octaveStart, octaveCount, valueFactor, sx, sy, sz);
+    }
+
+    private double evaluateNormalNoiseRaw(int octaveStart, int octaveCount, double valueFactor, double sx, double sy, double sz) {
 
         double sum = 0.0;
         for (int o = 0; o < octaveCount; o++) {

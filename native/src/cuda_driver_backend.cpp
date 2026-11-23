@@ -184,7 +184,7 @@ static const char* SMOKE_PTX_2 = R"PTX(
 {
     .local .f64 l_stack[32];
     .reg .pred %p<8>;
-    .reg .b32 %r<48>;
+    .reg .b32 %r<50>;
     .reg .b64 %rd<36>;
     .reg .f32 %f<4>;
     .reg .f64 %fd<40>;
@@ -316,6 +316,12 @@ IR_LOOP:
     // OP_SHIFTED_NOISE = 23
     setp.eq.s32 %p2, %r19, 23;
     @%p2 bra OP_23;
+    // OP_WEIRD_SCALED_T1 = 24
+    setp.eq.s32 %p2, %r19, 24;
+    @%p2 bra OP_24;
+    // OP_WEIRD_SCALED_T2 = 25
+    setp.eq.s32 %p2, %r19, 25;
+    @%p2 bra OP_25;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -564,6 +570,7 @@ OP_17:
     mov.f64 %fd7, 0d0000000000000000;
     mov.f64 %fd8, 0d0000000000000000;
     mov.f64 %fd9, 0d3FF0000000000000; // postScale = 1.0
+    mov.u32 %r48, 0; // absFlag = 0
     bra NOISE_COMMON;
 
 OP_20: // OP_SHIFT_A: (x, 0, z) * 4.0
@@ -574,6 +581,7 @@ OP_20: // OP_SHIFT_A: (x, 0, z) * 4.0
     mov.f64 %fd7, 0d0000000000000000;
     mov.f64 %fd8, 0d0000000000000000;
     mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    mov.u32 %r48, 0;
     bra NOISE_COMMON;
 
 OP_21: // OP_SHIFT_B: (z, x, 0) * 4.0
@@ -584,6 +592,7 @@ OP_21: // OP_SHIFT_B: (z, x, 0) * 4.0
     mov.f64 %fd7, 0d0000000000000000;
     mov.f64 %fd8, 0d0000000000000000;
     mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    mov.u32 %r48, 0;
     bra NOISE_COMMON;
 
 OP_22: // OP_SHIFT: (x, y, z) * 4.0
@@ -594,6 +603,7 @@ OP_22: // OP_SHIFT: (x, y, z) * 4.0
     mov.f64 %fd7, 0d0000000000000000;
     mov.f64 %fd8, 0d0000000000000000;
     mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    mov.u32 %r48, 0;
     bra NOISE_COMMON;
 
 OP_23: // OP_SHIFTED_NOISE: pops sz, sy, sx
@@ -610,6 +620,52 @@ OP_23: // OP_SHIFTED_NOISE: pops sz, sy, sx
     cvt.rn.f64.s32 %fd14, %r16;
     cvt.rn.f64.s32 %fd15, %r27;
     mov.f64 %fd9, 0d3FF0000000000000; // postScale = 1.0
+    mov.u32 %r48, 0;
+    bra NOISE_COMMON;
+
+OP_24: // OP_WEIRD_SCALED_T1: pops v
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd2, [%rd20];
+    setp.lt.f64 %p3, %fd2, 0dBFE0000000000000; // -0.5
+    @%p3 mov.f64 %fd9, 0d3FE8000000000000; // 0.75
+    @%p3 bra WEIRD_PREP;
+    setp.lt.f64 %p3, %fd2, 0d0000000000000000; // 0.0
+    @%p3 mov.f64 %fd9, 0d3FF0000000000000; // 1.0
+    @%p3 bra WEIRD_PREP;
+    setp.lt.f64 %p3, %fd2, 0d3FE0000000000000; // 0.5
+    @%p3 mov.f64 %fd9, 0d3FF8000000000000; // 1.5
+    @%p3 bra WEIRD_PREP;
+    mov.f64 %fd9, 0d4000000000000000; // 2.0
+    bra WEIRD_PREP;
+
+OP_25: // OP_WEIRD_SCALED_T2: pops v
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd2, [%rd20];
+    setp.lt.f64 %p3, %fd2, 0dBFE8000000000000; // -0.75
+    @%p3 mov.f64 %fd9, 0d3FE0000000000000; // 0.5
+    @%p3 bra WEIRD_PREP;
+    setp.lt.f64 %p3, %fd2, 0dBFE0000000000000; // -0.5
+    @%p3 mov.f64 %fd9, 0d3FE8000000000000; // 0.75
+    @%p3 bra WEIRD_PREP;
+    setp.lt.f64 %p3, %fd2, 0d3FE0000000000000; // 0.5
+    @%p3 mov.f64 %fd9, 0d3FF0000000000000; // 1.0
+    @%p3 bra WEIRD_PREP;
+    setp.lt.f64 %p3, %fd2, 0d3FE8000000000000; // 0.75
+    @%p3 mov.f64 %fd9, 0d4000000000000000; // 2.0
+    @%p3 bra WEIRD_PREP;
+    mov.f64 %fd9, 0d4008000000000000; // 3.0
+
+WEIRD_PREP:
+    div.rn.f64 %fd2, 0d3FF0000000000000, %fd9; // 1.0 / r
+    cvt.rn.f64.s32 %fd13, %r26; mul.rn.f64 %fd13, %fd13, %fd2;
+    cvt.rn.f64.s32 %fd14, %r16; mul.rn.f64 %fd14, %fd14, %fd2;
+    cvt.rn.f64.s32 %fd15, %r27; mul.rn.f64 %fd15, %fd15, %fd2;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.u32 %r48, 1; // absFlag = 1
 
 NOISE_COMMON:
     // NormalNoise(slotIdx = %r12) at (%fd13, %fd14, %fd15) + (%fd6, %fd7, %fd8) * postScale(%fd9)
@@ -868,6 +924,8 @@ GRAD_RET:
 
 NOISE_DONE:
     mul.rn.f64 %fd1, %fd16, %fd10;
+    setp.eq.u32 %p3, %r48, 1;
+    @%p3 abs.f64 %fd1, %fd1;
     mul.rn.f64 %fd1, %fd1, %fd9;
     bra PUSH_FD1;
 

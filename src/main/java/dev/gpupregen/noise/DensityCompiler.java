@@ -206,6 +206,23 @@ public final class DensityCompiler {
             }
         }
 
+        if ("WeirdScaledSampler".equals(simpleName) && cls.isRecord()) {
+            DensityFunction input = readRecordField(node, DensityFunction.class, 0);
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 1);
+            Object mapperObj = readRecordField(node, Object.class, 2);
+            if (input != null && holder != null && holder.noise() != null && mapperObj != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), 1.0, 1.0);
+                if (slot >= 0) {
+                    emitNode(input);
+                    int op = "TYPE2".equals(mapperObj.toString())
+                            ? DensityOp.OP_WEIRD_SCALED_T2
+                            : DensityOp.OP_WEIRD_SCALED_T1;
+                    emit(op, slot, 0);
+                    return;
+                }
+            }
+        }
+
         if ("RangeChoice".equals(simpleName) && cls.isRecord()) {
             DensityFunction input = readRecordField(node, DensityFunction.class, 0);
             Double minInc = readRecordField(node, Double.class, 1);

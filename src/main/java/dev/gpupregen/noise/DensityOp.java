@@ -29,6 +29,8 @@ public final class DensityOp {
     public static final int OP_SHIFT_B = 21;
     public static final int OP_SHIFT = 22;
     public static final int OP_SHIFTED_NOISE = 23;
+    public static final int OP_WEIRD_SCALED_T1 = 24;
+    public static final int OP_WEIRD_SCALED_T2 = 25;
 
     private DensityOp() {
     }

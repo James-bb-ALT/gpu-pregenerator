@@ -1,11 +1,14 @@
 package dev.gpupregen.noise;
 
+import net.minecraft.util.CubicSpline;
 import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Compiles a Minecraft 1.20.1 {@link DensityFunction} AST into a flat {@link DensityProgram}.
@@ -23,6 +26,9 @@ public final class DensityCompiler {
     private final List<Double> gradientValues = new ArrayList<>();
     private final List<Double> rangeBounds = new ArrayList<>();
     private final NoiseTablePool noisePool = new NoiseTablePool();
+    private final SplineTablePool splinePool = new SplineTablePool();
+    private final Map<DensityFunction, Integer> coordVarMap = new IdentityHashMap<>();
+    private int nextVarIdx = 0;
     private final List<DensityFunction> fallbackNodes = new ArrayList<>();
 
     private int currentDepth = 0;
@@ -223,6 +229,29 @@ public final class DensityCompiler {
             }
         }
 
+        if ("Spline".equals(simpleName) && cls.isRecord()) {
+            @SuppressWarnings("unchecked")
+            CubicSpline<DensityFunctions.Spline.Point, DensityFunctions.Spline.Coordinate> spline =
+                    readRecordField(node, CubicSpline.class, 0);
+            if (spline != null) {
+                int rootRef = splinePool.addSpline(spline, coordFn -> {
+                    Integer existing = coordVarMap.get(coordFn);
+                    if (existing != null) {
+                        return existing;
+                    }
+                    int varIdx = nextVarIdx++;
+                    if (varIdx < 32) {
+                        coordVarMap.put(coordFn, varIdx);
+                        emitNode(coordFn);
+                        emit(DensityOp.OP_STORE_VAR, varIdx, -1);
+                    }
+                    return Math.min(varIdx, 31);
+                });
+                emit(DensityOp.OP_SPLINE_EVAL, rootRef, +1);
+                return;
+            }
+        }
+
         if ("RangeChoice".equals(simpleName) && cls.isRecord()) {
             DensityFunction input = readRecordField(node, DensityFunction.class, 0);
             Double minInc = readRecordField(node, Double.class, 1);
@@ -283,6 +312,9 @@ public final class DensityCompiler {
                 noisePool.toNoiseScalarsArray(),
                 noisePool.toFlatPermTables(),
                 noisePool.toOctaveParamsArray(),
+                splinePool.toNodesArray(),
+                splinePool.toFloatsArray(),
+                splinePool.toChildrenArray(),
                 fallbackNodes.toArray(DensityFunction[]::new),
                 Math.max(1, maxDepth),
                 pureGpuCompatible

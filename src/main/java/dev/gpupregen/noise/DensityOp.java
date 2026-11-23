@@ -31,6 +31,8 @@ public final class DensityOp {
     public static final int OP_SHIFTED_NOISE = 23;
     public static final int OP_WEIRD_SCALED_T1 = 24;
     public static final int OP_WEIRD_SCALED_T2 = 25;
+    public static final int OP_STORE_VAR = 26;
+    public static final int OP_SPLINE_EVAL = 27;
 
     private DensityOp() {
     }

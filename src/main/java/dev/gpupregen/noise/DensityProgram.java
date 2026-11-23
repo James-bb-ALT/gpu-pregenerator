@@ -20,6 +20,9 @@ public final class DensityProgram {
     private final double[] noiseScalars;
     private final byte[] permTables;
     private final double[] octaveParams;
+    private final int[] splineNodes;
+    private final float[] splineFloats;
+    private final int[] splineChildren;
     private final DensityFunction[] fallbackNodes;
     private final int maxStackDepth;
     private final boolean pureGpuCompatible;
@@ -37,6 +40,7 @@ public final class DensityProgram {
     ) {
         this(opcodes, operands, constants, clampBounds, gradientYBounds, gradientValues,
                 new double[0], new int[0], new double[0], new byte[0], new double[0],
+                new int[0], new float[0], new int[0],
                 fallbackNodes, maxStackDepth, pureGpuCompatible);
     }
 
@@ -56,6 +60,31 @@ public final class DensityProgram {
             int maxStackDepth,
             boolean pureGpuCompatible
     ) {
+        this(opcodes, operands, constants, clampBounds, gradientYBounds, gradientValues,
+                rangeBounds, noiseEntries, noiseScalars, permTables, octaveParams,
+                new int[0], new float[0], new int[0],
+                fallbackNodes, maxStackDepth, pureGpuCompatible);
+    }
+
+    public DensityProgram(
+            int[] opcodes,
+            int[] operands,
+            double[] constants,
+            double[] clampBounds,
+            int[] gradientYBounds,
+            double[] gradientValues,
+            double[] rangeBounds,
+            int[] noiseEntries,
+            double[] noiseScalars,
+            byte[] permTables,
+            double[] octaveParams,
+            int[] splineNodes,
+            float[] splineFloats,
+            int[] splineChildren,
+            DensityFunction[] fallbackNodes,
+            int maxStackDepth,
+            boolean pureGpuCompatible
+    ) {
         this.opcodes = opcodes;
         this.operands = operands;
         this.constants = constants;
@@ -67,6 +96,9 @@ public final class DensityProgram {
         this.noiseScalars = noiseScalars;
         this.permTables = permTables;
         this.octaveParams = octaveParams;
+        this.splineNodes = splineNodes;
+        this.splineFloats = splineFloats;
+        this.splineChildren = splineChildren;
         this.fallbackNodes = fallbackNodes;
         this.maxStackDepth = maxStackDepth;
         this.pureGpuCompatible = pureGpuCompatible;
@@ -128,6 +160,18 @@ public final class DensityProgram {
         return octaveParams;
     }
 
+    public int[] getSplineNodes() {
+        return splineNodes;
+    }
+
+    public float[] getSplineFloats() {
+        return splineFloats;
+    }
+
+    public int[] getSplineChildren() {
+        return splineChildren;
+    }
+
     public double evaluate(int x, int y, int z, double[] stack) {
         return evaluateInternal(y, null, x, z, stack);
     }
@@ -138,6 +182,7 @@ public final class DensityProgram {
 
     private double evaluateInternal(int y, DensityFunction.FunctionContext ctx, int x, int z, double[] stack) {
         int sp = 0;
+        double[] vars = splineNodes.length > 0 ? new double[32] : null;
         for (int i = 0; i < opcodes.length; i++) {
             int op = opcodes[i];
             int arg = operands[i];
@@ -225,6 +270,8 @@ public final class DensityProgram {
                     double invR = 1.0 / r;
                     stack[sp++] = r * Math.abs(evaluateNormalNoiseScaled(arg, x * invR, y * invR, z * invR));
                 }
+                case DensityOp.OP_STORE_VAR -> vars[arg] = stack[--sp];
+                case DensityOp.OP_SPLINE_EVAL -> stack[sp++] = evaluateSpline(arg, vars);
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -246,6 +293,47 @@ public final class DensityProgram {
             }
         }
         return stack[0];
+    }
+
+    private float evaluateSpline(int ref, double[] vars) {
+        if (ref < 0) {
+            return splineFloats[-(ref + 1)];
+        }
+        int base = ref * 4;
+        int varIdx = splineNodes[base];
+        int count = splineNodes[base + 1];
+        int floatOffset = splineNodes[base + 2];
+        int childOffset = splineNodes[base + 3];
+
+        float c = (float) vars[varIdx];
+        int i = -1;
+        for (int k = 0; k < count; k++) {
+            if (c < splineFloats[floatOffset + k]) {
+                break;
+            }
+            i = k;
+        }
+        if (i < 0) {
+            float val = evaluateSpline(splineChildren[childOffset], vars);
+            float deriv = splineFloats[floatOffset + count];
+            return deriv == 0.0f ? val : val + deriv * (c - splineFloats[floatOffset]);
+        }
+        if (i == count - 1) {
+            float val = evaluateSpline(splineChildren[childOffset + i], vars);
+            float deriv = splineFloats[floatOffset + count + i];
+            return deriv == 0.0f ? val : val + deriv * (c - splineFloats[floatOffset + i]);
+        }
+        float loc0 = splineFloats[floatOffset + i];
+        float loc1 = splineFloats[floatOffset + i + 1];
+        float dt = loc1 - loc0;
+        float t = (c - loc0) / dt;
+        float v0 = evaluateSpline(splineChildren[childOffset + i], vars);
+        float v1 = evaluateSpline(splineChildren[childOffset + i + 1], vars);
+        float d0 = splineFloats[floatOffset + count + i];
+        float d1 = splineFloats[floatOffset + count + i + 1];
+        float a = d0 * dt - (v1 - v0);
+        float b = -d1 * dt + (v1 - v0);
+        return (1.0f - t) * v0 + t * v1 + t * (1.0f - t) * ((1.0f - t) * a + t * b);
     }
 
     private double evaluateNormalNoise(int slotIdx, int x, int y, int z, double shiftX, double shiftY, double shiftZ) {

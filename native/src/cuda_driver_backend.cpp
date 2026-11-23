@@ -178,15 +178,24 @@ static const char* SMOKE_PTX_2 = R"PTX(
     .param .u64 param_noiseScalars,
     .param .u64 param_permTables,
     .param .u64 param_octaveParams,
+    .param .u64 param_splineNodes,
+    .param .u64 param_splineFloats,
+    .param .u64 param_splineChildren,
     .param .u64 param_chunkXZ,
     .param .u64 param_outDensities
 )
 {
     .local .f64 l_stack[32];
+    .local .f64 l_vars[32];
+    .local .s32 s_ref[12];
+    .local .s32 s_state[12];
+    .local .s32 s_idx[12];
+    .local .f32 s_t[12];
+    .local .f32 s_v0[12];
     .reg .pred %p<8>;
-    .reg .b32 %r<50>;
-    .reg .b64 %rd<36>;
-    .reg .f32 %f<4>;
+    .reg .b32 %r<56>;
+    .reg .b64 %rd<42>;
+    .reg .f32 %f<20>;
     .reg .f64 %fd<40>;
 
     ld.param.u32 %r1, [param_chunkCount];
@@ -238,6 +247,9 @@ static const char* SMOKE_PTX_2 = R"PTX(
     ld.param.u64 %rd27, [param_noiseScalars];
     ld.param.u64 %rd28, [param_permTables];
     ld.param.u64 %rd29, [param_octaveParams];
+    ld.param.u64 %rd36, [param_splineNodes];
+    ld.param.u64 %rd37, [param_splineFloats];
+    ld.param.u64 %rd38, [param_splineChildren];
 
     mov.u32 %r17, 0; // sp = 0
     mov.u32 %r18, 0; // i = 0
@@ -322,6 +334,12 @@ IR_LOOP:
     // OP_WEIRD_SCALED_T2 = 25
     setp.eq.s32 %p2, %r19, 25;
     @%p2 bra OP_25;
+    // OP_STORE_VAR = 26
+    setp.eq.s32 %p2, %r19, 26;
+    @%p2 bra OP_26;
+    // OP_SPLINE_EVAL = 27
+    setp.eq.s32 %p2, %r19, 27;
+    @%p2 bra OP_27;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -929,6 +947,183 @@ NOISE_DONE:
     mul.rn.f64 %fd1, %fd1, %fd9;
     bra PUSH_FD1;
 
+)PTX";
+static const char* SMOKE_PTX_4 = R"PTX(
+OP_26: // OP_STORE_VAR(varIdx = %r12)
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd2, [%rd20];
+    cvt.u64.u32 %rd13, %r12; shl.b64 %rd13, %rd13, 3; mov.u64 %rd21, l_vars; add.u64 %rd21, %rd21, %rd13;
+    st.local.f64 [%rd21], %fd2;
+    bra IR_NEXT;
+
+OP_27: // OP_SPLINE_EVAL(rootRef = %r12)
+    mov.s32 %r50, 0; // sp_s = 0
+    mov.u64 %rd39, s_ref; st.local.s32 [%rd39], %r12;
+    mov.u64 %rd39, s_state; mov.s32 %r51, 0; st.local.s32 [%rd39], %r51;
+    mov.f32 %f10, 0f00000000; // retVal
+
+SPLINE_LOOP:
+    setp.lt.s32 %p3, %r50, 0;
+    @%p3 bra SPLINE_DONE;
+    cvt.s64.s32 %rd39, %r50; shl.b64 %rd39, %rd39, 2;
+    mov.u64 %rd40, s_ref; add.u64 %rd40, %rd40, %rd39; ld.local.s32 %r51, [%rd40]; // ref
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd39; ld.local.s32 %r52, [%rd40]; // state
+
+    setp.lt.s32 %p3, %r51, 0;
+    @%p3 bra SPLINE_CONST;
+
+    // Multipoint node at base = ref * 4
+    shl.b32 %r53, %r51, 2;
+    cvt.s64.s32 %rd40, %r53; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd36, %rd40;
+    ld.global.s32 %r53, [%rd40+0];  // varIdx
+    ld.global.s32 %r54, [%rd40+4];  // count
+    ld.global.s32 %r55, [%rd40+8];  // floatOffset
+    ld.global.s32 %r49, [%rd40+12]; // childOffset
+
+    cvt.s64.s32 %rd41, %r53; shl.b64 %rd41, %rd41, 3; mov.u64 %rd20, l_vars; add.u64 %rd20, %rd20, %rd41;
+    ld.local.f64 %fd2, [%rd20];
+    cvt.rn.f32.f64 %f2, %fd2; // c
+
+    setp.eq.s32 %p3, %r52, 0;
+    @%p3 bra SPLINE_ENTER;
+    setp.eq.s32 %p3, %r52, 1;
+    @%p3 bra SPLINE_GOT_V0;
+    // state == 2: got v1 in %f10
+    mov.u64 %rd40, s_idx; add.u64 %rd40, %rd40, %rd39; ld.local.s32 %r48, [%rd40]; // i
+    mov.u64 %rd40, s_t; add.u64 %rd40, %rd40, %rd39; ld.local.f32 %f3, [%rd40];   // t
+    mov.u64 %rd40, s_v0; add.u64 %rd40, %rd40, %rd39; ld.local.f32 %f4, [%rd40];  // v0
+    // loc0, loc1, dt
+    add.s32 %r53, %r55, %r48;
+    cvt.s64.s32 %rd40, %r53; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f5, [%rd40+0]; // loc0
+    ld.global.f32 %f6, [%rd40+4]; // loc1
+    sub.rn.f32 %f7, %f6, %f5;     // dt
+    // d0, d1
+    add.s32 %r53, %r53, %r54;
+    cvt.s64.s32 %rd40, %r53; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f8, [%rd40+0]; // d0
+    ld.global.f32 %f9, [%rd40+4]; // d1
+    // a = d0 * dt - (v1 - v0); b = -d1 * dt + (v1 - v0)
+    sub.rn.f32 %f11, %f10, %f4; // v1 - v0
+    mul.rn.f32 %f12, %f8, %f7; sub.rn.f32 %f12, %f12, %f11; // a
+    neg.f32 %f13, %f9; mul.rn.f32 %f13, %f13, %f7; add.rn.f32 %f13, %f13, %f11; // b
+    sub.rn.f32 %f14, 0f3F800000, %f3; // 1 - t
+    mul.rn.f32 %f15, %f14, %f4; mul.rn.f32 %f16, %f3, %f10; add.rn.f32 %f15, %f15, %f16;
+    mul.rn.f32 %f16, %f14, %f12; mul.rn.f32 %f17, %f3, %f13; add.rn.f32 %f16, %f16, %f17;
+    mul.rn.f32 %f17, %f3, %f14; mul.rn.f32 %f16, %f17, %f16;
+    add.rn.f32 %f10, %f15, %f16;
+    sub.s32 %r50, %r50, 1;
+    bra SPLINE_LOOP;
+
+SPLINE_CONST:
+    neg.s32 %r51, %r51;
+    sub.s32 %r51, %r51, 1;
+    cvt.s64.s32 %rd40, %r51; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f10, [%rd40];
+    sub.s32 %r50, %r50, 1;
+    bra SPLINE_LOOP;
+
+SPLINE_ENTER:
+    mov.s32 %r48, -1; // i = -1
+    mov.s32 %r53, 0;  // k = 0
+SPLINE_FIND_K:
+    setp.ge.s32 %p3, %r53, %r54;
+    @%p3 bra SPLINE_FOUND_K;
+    add.s32 %r52, %r55, %r53;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f3, [%rd40];
+    setp.lt.f32 %p3, %f2, %f3;
+    @%p3 bra SPLINE_FOUND_K;
+    mov.s32 %r48, %r53;
+    add.s32 %r53, %r53, 1;
+    bra SPLINE_FIND_K;
+
+SPLINE_FOUND_K:
+    mov.u64 %rd40, s_idx; add.u64 %rd40, %rd40, %rd39; st.local.s32 [%rd40], %r48;
+    setp.lt.s32 %p3, %r48, 0;
+    @%p3 bra SPLINE_EXTEND_LOW;
+    sub.s32 %r53, %r54, 1;
+    setp.eq.s32 %p3, %r48, %r53;
+    @%p3 bra SPLINE_EXTEND_HIGH;
+
+    // 0 <= i < count - 1: compute t, push child[i], state = 1
+    add.s32 %r52, %r55, %r48;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f3, [%rd40+0]; // loc0
+    ld.global.f32 %f4, [%rd40+4]; // loc1
+    sub.rn.f32 %f5, %f2, %f3;
+    sub.rn.f32 %f6, %f4, %f3;
+    div.rn.f32 %f7, %f5, %f6; // t
+    mov.u64 %rd40, s_t; add.u64 %rd40, %rd40, %rd39; st.local.f32 [%rd40], %f7;
+    mov.s32 %r52, 1;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd39; st.local.s32 [%rd40], %r52;
+    add.s32 %r52, %r49, %r48;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd38, %rd40;
+    ld.global.s32 %r53, [%rd40]; // child[i]
+    add.s32 %r50, %r50, 1;
+    cvt.s64.s32 %rd41, %r50; shl.b64 %rd41, %rd41, 2;
+    mov.u64 %rd40, s_ref; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r53;
+    mov.s32 %r52, 0;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r52;
+    bra SPLINE_LOOP;
+
+SPLINE_EXTEND_LOW:
+    mov.s32 %r48, 0;
+    mov.u64 %rd40, s_idx; add.u64 %rd40, %rd40, %rd39; st.local.s32 [%rd40], %r48;
+SPLINE_EXTEND_HIGH:
+    mov.s32 %r52, 1;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd39; st.local.s32 [%rd40], %r52;
+    mov.f32 %f7, 0fBF800000; // -1.0f sentinel for linearExtend
+    mov.u64 %rd40, s_t; add.u64 %rd40, %rd40, %rd39; st.local.f32 [%rd40], %f7;
+    add.s32 %r52, %r49, %r48;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd38, %rd40;
+    ld.global.s32 %r53, [%rd40];
+    add.s32 %r50, %r50, 1;
+    cvt.s64.s32 %rd41, %r50; shl.b64 %rd41, %rd41, 2;
+    mov.u64 %rd40, s_ref; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r53;
+    mov.s32 %r52, 0;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r52;
+    bra SPLINE_LOOP;
+
+SPLINE_GOT_V0:
+    mov.u64 %rd40, s_t; add.u64 %rd40, %rd40, %rd39; ld.local.f32 %f7, [%rd40];
+    setp.lt.f32 %p3, %f7, 0f00000000; // t < 0 => linearExtend
+    @%p3 bra SPLINE_LINEAR_EXTEND;
+    // Save v0, push child[i+1], state = 2
+    mov.u64 %rd40, s_v0; add.u64 %rd40, %rd40, %rd39; st.local.f32 [%rd40], %f10;
+    mov.s32 %r52, 2;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd39; st.local.s32 [%rd40], %r52;
+    mov.u64 %rd40, s_idx; add.u64 %rd40, %rd40, %rd39; ld.local.s32 %r48, [%rd40];
+    add.s32 %r52, %r49, %r48;
+    add.s32 %r52, %r52, 1;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd38, %rd40;
+    ld.global.s32 %r53, [%rd40];
+    add.s32 %r50, %r50, 1;
+    cvt.s64.s32 %rd41, %r50; shl.b64 %rd41, %rd41, 2;
+    mov.u64 %rd40, s_ref; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r53;
+    mov.s32 %r52, 0;
+    mov.u64 %rd40, s_state; add.u64 %rd40, %rd40, %rd41; st.local.s32 [%rd40], %r52;
+    bra SPLINE_LOOP;
+
+SPLINE_LINEAR_EXTEND:
+    mov.u64 %rd40, s_idx; add.u64 %rd40, %rd40, %rd39; ld.local.s32 %r48, [%rd40];
+    add.s32 %r52, %r55, %r48;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f3, [%rd40]; // loc[idx]
+    add.s32 %r52, %r52, %r54;
+    cvt.s64.s32 %rd40, %r52; shl.b64 %rd40, %rd40, 2; add.u64 %rd40, %rd37, %rd40;
+    ld.global.f32 %f4, [%rd40]; // deriv[idx]
+    sub.rn.f32 %f5, %f2, %f3;
+    mul.rn.f32 %f5, %f4, %f5;
+    add.rn.f32 %f10, %f10, %f5;
+    sub.s32 %r50, %r50, 1;
+    bra SPLINE_LOOP;
+
+SPLINE_DONE:
+    cvt.f64.f32 %fd1, %f10;
+    bra PUSH_FD1;
+
 PUSH_FD1:
     cvt.u64.u32 %rd12, %r17;
     shl.b64 %rd12, %rd12, 3;
@@ -1061,7 +1256,7 @@ JNIEXPORT jlong JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_createContext(
     char jitErr[4096] = {};
     int jitOpts[] = { 5 /* CU_JIT_ERROR_LOG_BUFFER */, 6 /* CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES */ };
     void* jitVals[] = { jitErr, reinterpret_cast<void*>(static_cast<uintptr_t>(sizeof(jitErr))) };
-    std::string fullPtx = std::string(SMOKE_PTX_1) + SMOKE_PTX_2 + SMOKE_PTX_3;
+    std::string fullPtx = std::string(SMOKE_PTX_1) + SMOKE_PTX_2 + SMOKE_PTX_3 + SMOKE_PTX_4;
     CUresult modRes = ctx->api.cuModuleLoadDataEx(&ctx->module, fullPtx.c_str(), 2, jitOpts, jitVals);
     if (modRes != CUDA_SUCCESS) {
         fprintf(stderr, "[cuda_worldgen] cuModuleLoadDataEx failed (%d): %s\n", modRes, jitErr);
@@ -1284,7 +1479,9 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     jintArray jOpcodes, jintArray jOperands, jdoubleArray jConstants,
     jintArray jGradYBounds, jdoubleArray jGradValues, jdoubleArray jClampBounds,
     jdoubleArray jRangeBounds, jintArray jNoiseEntries, jdoubleArray jNoiseScalars,
-    jbyteArray jPermTables, jdoubleArray jOctaveParams, jintArray jChunkXZ,
+    jbyteArray jPermTables, jdoubleArray jOctaveParams,
+    jintArray jSplineNodes, jfloatArray jSplineFloats, jintArray jSplineChildren,
+    jintArray jChunkXZ,
     jint chunkCount, jint minY, jint cellH, jint cellCountY
 ) {
     auto* ctx = reinterpret_cast<CudaWorldgenContext*>(handle);
@@ -1300,6 +1497,9 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     jsize noiseScalarCount = env->GetArrayLength(jNoiseScalars);
     jsize permCount = env->GetArrayLength(jPermTables);
     jsize octParamCount = env->GetArrayLength(jOctaveParams);
+    jsize splineNodeCount = env->GetArrayLength(jSplineNodes);
+    jsize splineFloatCount = env->GetArrayLength(jSplineFloats);
+    jsize splineChildCount = env->GetArrayLength(jSplineChildren);
     jsize chunkXzCount = env->GetArrayLength(jChunkXZ);
     uint32_t totalPoints = static_cast<uint32_t>(chunkCount) * 25u * static_cast<uint32_t>(cellCountY);
 
@@ -1315,6 +1515,17 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
             jint* ptr = env->GetIntArrayElements(arr, nullptr);
             ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
             env->ReleaseIntArrayElements(arr, ptr, JNI_ABORT);
+        }
+        return devPtr;
+    };
+    auto allocAndUploadFloat = [&](jfloatArray arr, jsize len) -> CUdeviceptr {
+        size_t bytes = sizeof(float) * (len > 0 ? len : 1);
+        CUdeviceptr devPtr = 0;
+        ctx->api.cuMemAlloc_v2(&devPtr, bytes);
+        if (len > 0) {
+            jfloat* ptr = env->GetFloatArrayElements(arr, nullptr);
+            ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            env->ReleaseFloatArrayElements(arr, ptr, JNI_ABORT);
         }
         return devPtr;
     };
@@ -1352,6 +1563,9 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     CUdeviceptr d_noiseScalars = allocAndUploadDouble(jNoiseScalars, noiseScalarCount);
     CUdeviceptr d_permTables = allocAndUploadByte(jPermTables, permCount);
     CUdeviceptr d_octParams = allocAndUploadDouble(jOctaveParams, octParamCount);
+    CUdeviceptr d_splineNodes = allocAndUploadInt(jSplineNodes, splineNodeCount);
+    CUdeviceptr d_splineFloats = allocAndUploadFloat(jSplineFloats, splineFloatCount);
+    CUdeviceptr d_splineChildren = allocAndUploadInt(jSplineChildren, splineChildCount);
     CUdeviceptr d_chunkXZ = allocAndUploadInt(jChunkXZ, chunkXzCount);
 
     CUdeviceptr d_out = 0;
@@ -1367,7 +1581,8 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     void* args[] = {
         &chunkCountU32, &instCountU32, &minYI32, &cellHI32, &cellCountYU32,
         &d_opcodes, &d_operands, &d_constants, &d_gradY, &d_gradV, &d_clamps,
-        &d_ranges, &d_noiseEntries, &d_noiseScalars, &d_permTables, &d_octParams, &d_chunkXZ,
+        &d_ranges, &d_noiseEntries, &d_noiseScalars, &d_permTables, &d_octParams,
+        &d_splineNodes, &d_splineFloats, &d_splineChildren, &d_chunkXZ,
         &d_out
     };
     unsigned int threads = 128;
@@ -1399,6 +1614,9 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
     ctx->api.cuMemFree_v2(d_noiseScalars);
     ctx->api.cuMemFree_v2(d_permTables);
     ctx->api.cuMemFree_v2(d_octParams);
+    ctx->api.cuMemFree_v2(d_splineNodes);
+    ctx->api.cuMemFree_v2(d_splineFloats);
+    ctx->api.cuMemFree_v2(d_splineChildren);
     ctx->api.cuMemFree_v2(d_chunkXZ);
     ctx->api.cuMemFree_v2(d_out);
     return jOut;

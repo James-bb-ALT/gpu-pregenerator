@@ -3,6 +3,7 @@ package dev.gpupregen.core;
 import com.mojang.datafixers.util.Either;
 import dev.gpupregen.GpuPregenMod;
 import dev.gpupregen.algo.HilbertChunkPlanner;
+import dev.gpupregen.cuda.ParityValidator;
 import dev.gpupregen.gpu.ChunkComputeEngine;
 import dev.gpupregen.noise.DensityCompiler;
 import dev.gpupregen.noise.DensityProgram;
@@ -28,16 +29,25 @@ import java.util.concurrent.CompletableFuture;
  */
 public final class HilbertChunkWorker {
 
-    private static final int MAX_IN_FLIGHT = 64;
+    private static final int MAX_IN_FLIGHT = computeAdaptiveInFlightLimit();
     private static final int SAVE_INTERVAL_CHUNKS = 2048;
     private static final TicketType<ChunkPos> PREGEN_TICKET =
             TicketType.create("gpu_pregen", Comparator.comparingLong(ChunkPos::toLong));
+
+    private static int computeAdaptiveInFlightLimit() {
+        long maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L);
+        int byHeap = (int) Math.max(128L, Math.min(512L, maxHeapMb / 16L));
+        int byCores = Math.max(128, Runtime.getRuntime().availableProcessors() * 16);
+        return Math.min(byHeap, byCores);
+    }
 
     private final ServerLevel level;
     private final ServerChunkCache chunkSource;
     private final HilbertChunkPlanner planner;
     private final ChunkComputeEngine computeEngine;
     private final DensityProgram finalDensityProgram;
+    private final ParityValidator parityValidator = new ParityValidator(64);
+    private long dispatchedChunks = 0L;
     private final int minY;
     private final int cellCountY;
     private final Map<ChunkPos, CompletableFuture<Either<ChunkAccess, ChunkHolder.ChunkLoadingFailure>>> inFlight =
@@ -112,7 +122,7 @@ public final class HilbertChunkWorker {
 
         // Pump main-thread chunk tasks cooperatively
         int pumped = 0;
-        while (pumped < 64 && chunkSource.pollTask()) {
+        while (pumped < 256 && chunkSource.pollTask()) {
             pumped++;
         }
 
@@ -126,7 +136,8 @@ public final class HilbertChunkWorker {
 
     private void precomputeBatchOnGpu(List<HilbertChunkPlanner.ChunkCoord> batch) {
         if (computeEngine == null || finalDensityProgram == null || batch.isEmpty()
-                || !computeEngine.getBackendType().isGpuAccelerated()) {
+                || !computeEngine.getBackendType().isGpuAccelerated()
+                || parityValidator.isKernelDisabled()) {
             return;
         }
         int count = batch.size();
@@ -142,6 +153,12 @@ public final class HilbertChunkWorker {
             for (int i = 0; i < count; i++) {
                 float[] slice = new float[pointsPerChunk];
                 System.arraycopy(flat, i * pointsPerChunk, slice, 0, pointsPerChunk);
+                long idx = dispatchedChunks++;
+                if (finalDensityProgram.isPureGpuCompatible() && parityValidator.shouldSample(idx)) {
+                    if (!parityValidator.verifyChunk(finalDensityProgram, xs[i], zs[i], minY, 8, cellCountY, slice, 1e-4f)) {
+                        return;
+                    }
+                }
                 GpuDensityCache.put(xs[i], zs[i], slice);
             }
         }

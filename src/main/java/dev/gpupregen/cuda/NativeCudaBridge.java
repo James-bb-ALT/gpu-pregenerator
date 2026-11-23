@@ -66,4 +66,18 @@ public final class NativeCudaBridge {
     public static native void cancel(long context, long ticket);
 
     public static native void destroyContext(long context);
+
+    public static native float[] evaluateIrDensityBatch(
+            long context,
+            int[] opcodes,
+            int[] operands,
+            double[] constants,
+            int[] gradYBounds,
+            double[] gradValues,
+            double[] clampBounds,
+            int chunkCount,
+            int minY,
+            int cellH,
+            int cellCountY
+    );
 }

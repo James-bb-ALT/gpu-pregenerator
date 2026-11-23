@@ -25,6 +25,10 @@ public final class DensityOp {
     public static final int OP_NOISE_3D = 17;
     public static final int OP_RANGE_CHECK = 18;
     public static final int OP_JUMP = 19;
+    public static final int OP_SHIFT_A = 20;
+    public static final int OP_SHIFT_B = 21;
+    public static final int OP_SHIFT = 22;
+    public static final int OP_SHIFTED_NOISE = 23;
 
     private DensityOp() {
     }

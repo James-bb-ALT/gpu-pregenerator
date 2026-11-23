@@ -304,6 +304,18 @@ IR_LOOP:
     // OP_JUMP = 19
     setp.eq.s32 %p2, %r19, 19;
     @%p2 bra OP_19;
+    // OP_SHIFT_A = 20
+    setp.eq.s32 %p2, %r19, 20;
+    @%p2 bra OP_20;
+    // OP_SHIFT_B = 21
+    setp.eq.s32 %p2, %r19, 21;
+    @%p2 bra OP_21;
+    // OP_SHIFT = 22
+    setp.eq.s32 %p2, %r19, 22;
+    @%p2 bra OP_22;
+    // OP_SHIFTED_NOISE = 23
+    setp.eq.s32 %p2, %r19, 23;
+    @%p2 bra OP_23;
     // default / OP_BLEND_OFFSET = 15
     mov.f64 %fd1, 0d0000000000000000;
     bra PUSH_FD1;
@@ -545,7 +557,62 @@ OP_19:
 )PTX";
 static const char* SMOKE_PTX_3 = R"PTX(
 OP_17:
-    // NormalNoise(slotIdx = %r12) at (%r26=blockX, %r16=blockY, %r27=blockZ)
+    cvt.rn.f64.s32 %fd13, %r26;
+    cvt.rn.f64.s32 %fd14, %r16;
+    cvt.rn.f64.s32 %fd15, %r27;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d3FF0000000000000; // postScale = 1.0
+    bra NOISE_COMMON;
+
+OP_20: // OP_SHIFT_A: (x, 0, z) * 4.0
+    cvt.rn.f64.s32 %fd13, %r26;
+    mov.f64 %fd14, 0d0000000000000000;
+    cvt.rn.f64.s32 %fd15, %r27;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    bra NOISE_COMMON;
+
+OP_21: // OP_SHIFT_B: (z, x, 0) * 4.0
+    cvt.rn.f64.s32 %fd13, %r27;
+    cvt.rn.f64.s32 %fd14, %r26;
+    mov.f64 %fd15, 0d0000000000000000;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    bra NOISE_COMMON;
+
+OP_22: // OP_SHIFT: (x, y, z) * 4.0
+    cvt.rn.f64.s32 %fd13, %r26;
+    cvt.rn.f64.s32 %fd14, %r16;
+    cvt.rn.f64.s32 %fd15, %r27;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d4010000000000000; // postScale = 4.0
+    bra NOISE_COMMON;
+
+OP_23: // OP_SHIFTED_NOISE: pops sz, sy, sx
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd8, [%rd20]; // sz
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd7, [%rd20]; // sy
+    sub.u32 %r17, %r17, 1;
+    cvt.u64.u32 %rd12, %r17; shl.b64 %rd12, %rd12, 3; mov.u64 %rd20, l_stack; add.u64 %rd20, %rd20, %rd12;
+    ld.local.f64 %fd6, [%rd20]; // sx
+    cvt.rn.f64.s32 %fd13, %r26;
+    cvt.rn.f64.s32 %fd14, %r16;
+    cvt.rn.f64.s32 %fd15, %r27;
+    mov.f64 %fd9, 0d3FF0000000000000; // postScale = 1.0
+
+NOISE_COMMON:
+    // NormalNoise(slotIdx = %r12) at (%fd13, %fd14, %fd15) + (%fd6, %fd7, %fd8) * postScale(%fd9)
     shl.b32 %r28, %r12, 2;
     cvt.u64.u32 %rd12, %r28;
     shl.b64 %rd12, %rd12, 2;
@@ -560,12 +627,9 @@ OP_17:
     ld.global.f64 %fd11, [%rd15+8];  // xzScale
     ld.global.f64 %fd12, [%rd15+16]; // yScale
 
-    cvt.rn.f64.s32 %fd13, %r26;
-    cvt.rn.f64.s32 %fd14, %r16;
-    cvt.rn.f64.s32 %fd15, %r27;
-    mul.rn.f64 %fd13, %fd13, %fd11; // sx
-    mul.rn.f64 %fd14, %fd14, %fd12; // sy
-    mul.rn.f64 %fd15, %fd15, %fd11; // sz
+    mul.rn.f64 %fd13, %fd13, %fd11; add.rn.f64 %fd13, %fd13, %fd6; // sx
+    mul.rn.f64 %fd14, %fd14, %fd12; add.rn.f64 %fd14, %fd14, %fd7; // sy
+    mul.rn.f64 %fd15, %fd15, %fd11; add.rn.f64 %fd15, %fd15, %fd8; // sz
 
     mov.f64 %fd16, 0d0000000000000000; // sum = 0.0
     mov.u32 %r32, 0; // o = 0
@@ -804,6 +868,7 @@ GRAD_RET:
 
 NOISE_DONE:
     mul.rn.f64 %fd1, %fd16, %fd10;
+    mul.rn.f64 %fd1, %fd1, %fd9;
     bra PUSH_FD1;
 
 PUSH_FD1:

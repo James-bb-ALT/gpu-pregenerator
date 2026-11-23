@@ -153,6 +153,59 @@ public final class DensityCompiler {
             }
         }
 
+        if ("ShiftA".equals(simpleName) && cls.isRecord()) {
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 0);
+            if (holder != null && holder.noise() != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), 0.25, 0.0);
+                if (slot >= 0) {
+                    emit(DensityOp.OP_SHIFT_A, slot, +1);
+                    return;
+                }
+            }
+        }
+
+        if ("ShiftB".equals(simpleName) && cls.isRecord()) {
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 0);
+            if (holder != null && holder.noise() != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), 0.25, 0.25);
+                if (slot >= 0) {
+                    emit(DensityOp.OP_SHIFT_B, slot, +1);
+                    return;
+                }
+            }
+        }
+
+        if ("Shift".equals(simpleName) && cls.isRecord()) {
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 0);
+            if (holder != null && holder.noise() != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), 0.25, 0.25);
+                if (slot >= 0) {
+                    emit(DensityOp.OP_SHIFT, slot, +1);
+                    return;
+                }
+            }
+        }
+
+        if ("ShiftedNoise".equals(simpleName) && cls.isRecord()) {
+            DensityFunction shiftX = readRecordField(node, DensityFunction.class, 0);
+            DensityFunction shiftY = readRecordField(node, DensityFunction.class, 1);
+            DensityFunction shiftZ = readRecordField(node, DensityFunction.class, 2);
+            Double xzScale = readRecordField(node, Double.class, 3);
+            Double yScale = readRecordField(node, Double.class, 4);
+            DensityFunction.NoiseHolder holder = readRecordField(node, DensityFunction.NoiseHolder.class, 5);
+            if (shiftX != null && shiftY != null && shiftZ != null
+                    && xzScale != null && yScale != null && holder != null && holder.noise() != null) {
+                int slot = noisePool.addNormalNoise(holder.noise(), xzScale, yScale);
+                if (slot >= 0) {
+                    emitNode(shiftX);
+                    emitNode(shiftY);
+                    emitNode(shiftZ);
+                    emit(DensityOp.OP_SHIFTED_NOISE, slot, -2);
+                    return;
+                }
+            }
+        }
+
         if ("RangeChoice".equals(simpleName) && cls.isRecord()) {
             DensityFunction input = readRecordField(node, DensityFunction.class, 0);
             Double minInc = readRecordField(node, Double.class, 1);

@@ -203,7 +203,16 @@ public final class DensityProgram {
                 }
                 case DensityOp.OP_BLEND_ALPHA -> stack[sp++] = 1.0;
                 case DensityOp.OP_BLEND_OFFSET -> stack[sp++] = 0.0;
-                case DensityOp.OP_NOISE_3D -> stack[sp++] = evaluateNormalNoise(arg, x, y, z);
+                case DensityOp.OP_NOISE_3D -> stack[sp++] = evaluateNormalNoise(arg, x, y, z, 0.0, 0.0, 0.0);
+                case DensityOp.OP_SHIFT_A -> stack[sp++] = evaluateNormalNoise(arg, x, 0, z, 0.0, 0.0, 0.0) * 4.0;
+                case DensityOp.OP_SHIFT_B -> stack[sp++] = evaluateNormalNoise(arg, z, x, 0, 0.0, 0.0, 0.0) * 4.0;
+                case DensityOp.OP_SHIFT -> stack[sp++] = evaluateNormalNoise(arg, x, y, z, 0.0, 0.0, 0.0) * 4.0;
+                case DensityOp.OP_SHIFTED_NOISE -> {
+                    double sz = stack[--sp];
+                    double sy = stack[--sp];
+                    double sx = stack[--sp];
+                    stack[sp++] = evaluateNormalNoise(arg, x, y, z, sx, sy, sz);
+                }
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -227,7 +236,7 @@ public final class DensityProgram {
         return stack[0];
     }
 
-    private double evaluateNormalNoise(int slotIdx, int x, int y, int z) {
+    private double evaluateNormalNoise(int slotIdx, int x, int y, int z, double shiftX, double shiftY, double shiftZ) {
         int eBase = slotIdx * 4;
         int octaveStart = noiseEntries[eBase];
         int octaveCount = noiseEntries[eBase + 1];
@@ -237,9 +246,9 @@ public final class DensityProgram {
         double xzScale = noiseScalars[scalarIdx + 1];
         double yScale = noiseScalars[scalarIdx + 2];
 
-        double sx = x * xzScale;
-        double sy = y * yScale;
-        double sz = z * xzScale;
+        double sx = x * xzScale + shiftX;
+        double sy = y * yScale + shiftY;
+        double sz = z * xzScale + shiftZ;
 
         double sum = 0.0;
         for (int o = 0; o < octaveCount; o++) {

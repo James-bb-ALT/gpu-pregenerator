@@ -30,28 +30,34 @@ class CudaNoiseParityTest {
         assertTrue(pool.getOctaveCount() > 0);
 
         // Program:
-        //   if (noise(x,y,z) in [-0.2, 0.2)) -> yGradient + noise
+        //   if (noise(x,y,z) in [-0.2, 0.2)) -> yGradient + shiftedNoise(shiftA, shiftB, shift)
         //   else -> clamp(noise * 2.0, -1.0, 1.0)
         DensityProgram program = new DensityProgram(
                 new int[]{
-                        DensityOp.OP_NOISE_3D,      // 0: condition input
-                        DensityOp.OP_RANGE_CHECK,   // 1: jump to 6 if false
+                        DensityOp.OP_NOISE_3D,        // 0: condition input
+                        DensityOp.OP_RANGE_CHECK,     // 1: jump to 9 if false
                         DensityOp.OP_PUSH_Y_GRADIENT, // 2
-                        DensityOp.OP_NOISE_3D,      // 3
-                        DensityOp.OP_ADD,           // 4
-                        DensityOp.OP_JUMP,          // 5: jump to 9
-                        DensityOp.OP_NOISE_3D,      // 6
-                        DensityOp.OP_PUSH_CONST,    // 7
-                        DensityOp.OP_MUL,           // 8
-                        DensityOp.OP_CLAMP          // 9
+                        DensityOp.OP_SHIFT_A,         // 3
+                        DensityOp.OP_SHIFT_B,         // 4
+                        DensityOp.OP_SHIFT,           // 5
+                        DensityOp.OP_SHIFTED_NOISE,   // 6
+                        DensityOp.OP_ADD,             // 7
+                        DensityOp.OP_JUMP,            // 8: jump to 12
+                        DensityOp.OP_NOISE_3D,        // 9
+                        DensityOp.OP_PUSH_CONST,      // 10
+                        DensityOp.OP_MUL,             // 11
+                        DensityOp.OP_CLAMP            // 12
                 },
                 new int[]{
                         slot,
-                        (6 << 16) | 0,
+                        (9 << 16) | 0,
                         0,
                         slot,
+                        slot,
+                        slot,
+                        slot,
                         0,
-                        9,
+                        12,
                         slot,
                         0,
                         0,
@@ -103,9 +109,13 @@ class CudaNoiseParityTest {
                             double mcNoise = noise.getValue(bx * xzScale, by * yScale, bz * xzScale);
                             double expectedVal;
                             if (mcNoise >= -0.2 && mcNoise < 0.2) {
+                                double sx = noise.getValue(bx * xzScale, 0.0, bz * xzScale) * 4.0;
+                                double sy = noise.getValue(bz * xzScale, bx * yScale, 0.0) * 4.0;
+                                double sz = noise.getValue(bx * xzScale, by * yScale, bz * xzScale) * 4.0;
+                                double shifted = noise.getValue(bx * xzScale + sx, by * yScale + sy, bz * xzScale + sz);
                                 double t = Math.max(0.0, Math.min(1.0, (by - (-64)) / 384.0));
                                 double grad = 1.25 + t * (-1.25 - 1.25);
-                                expectedVal = Math.max(-1.0, Math.min(1.0, grad + mcNoise));
+                                expectedVal = Math.max(-1.0, Math.min(1.0, grad + shifted));
                             } else {
                                 expectedVal = Math.max(-1.0, Math.min(1.0, mcNoise * 2.0));
                             }

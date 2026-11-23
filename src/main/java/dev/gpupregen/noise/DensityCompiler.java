@@ -1,14 +1,18 @@
 package dev.gpupregen.noise;
 
+import dev.gpupregen.GpuPregenMod;
+import net.minecraft.core.Holder;
 import net.minecraft.util.CubicSpline;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Compiles a Minecraft 1.20.1 {@link DensityFunction} AST into a flat {@link DensityProgram}.
@@ -30,6 +34,7 @@ public final class DensityCompiler {
     private final Map<DensityFunction, Integer> coordVarMap = new IdentityHashMap<>();
     private int nextVarIdx = 0;
     private final List<DensityFunction> fallbackNodes = new ArrayList<>();
+    private final Set<String> loggedUnsupported = new HashSet<>();
 
     private int currentDepth = 0;
     private int maxDepth = 0;
@@ -48,13 +53,26 @@ public final class DensityCompiler {
         String simpleName = node.getClass().getSimpleName();
         Class<?> cls = node.getClass();
 
-        // Unwrap marker/cache wrappers transparently
+        // Unwrap HolderHolder & Marker/cache wrappers transparently
+        if ("HolderHolder".equals(simpleName) && cls.isRecord()) {
+            Holder<?> holder = readRecordField(node, Holder.class, 0);
+            if (holder != null && holder.value() instanceof DensityFunction inner) {
+                emitNode(inner);
+                return;
+            }
+        }
+
         if ("Marker".equals(simpleName) && cls.isRecord()) {
             DensityFunction wrapped = readRecordField(node, DensityFunction.class, 1);
             if (wrapped != null) {
                 emitNode(wrapped);
                 return;
             }
+        }
+
+        if ("BeardifierMarker".equals(simpleName)) {
+            emitConst(0.0);
+            return;
         }
 
         if ("Constant".equals(simpleName) && cls.isRecord()) {
@@ -277,8 +295,11 @@ public final class DensityCompiler {
             }
         }
 
-        // Fallback for Noise / Spline / Shift / Custom modded DensityFunctions (GPU shaders added in Phase 3/4)
+        // Fallback for any custom/unsupported DensityFunctions
         pureGpuCompatible = false;
+        if (loggedUnsupported.size() < 8 && loggedUnsupported.add(cls.getName())) {
+            GpuPregenMod.LOGGER.info("DensityCompiler fallback node: {} ({})", simpleName, cls.getName());
+        }
         int idx = fallbackNodes.size();
         fallbackNodes.add(node);
         emit(DensityOp.OP_FALLBACK_NODE, idx, +1);

@@ -98,7 +98,16 @@ public final class PregenSessionCoordinator {
             return;
         }
 
-        boolean done = activeWorker.step();
+        boolean done = false;
+        long tickDeadlineNs = System.nanoTime() + 40_000_000L; // 40ms cooperative pump per server tick
+        do {
+            done = activeWorker.step();
+            if (done || cancelRequested) {
+                break;
+            }
+            Thread.yield();
+        } while (System.nanoTime() < tickDeadlineNs);
+
         completedChunks = activeWorker.getCompletedChunks();
 
         long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);

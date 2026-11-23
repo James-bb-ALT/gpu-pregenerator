@@ -146,4 +146,75 @@ class CudaNoiseParityTest {
                     chunkCount * pointsPerChunk, maxDiff);
         }
     }
+
+    @Test
+    void cudaSm86BlendedNoiseMatchesCpuProgramExactly() {
+        PerlinNoise minLimit = PerlinNoise.create(new LegacyRandomSource(101L), -15,
+                1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+        PerlinNoise maxLimit = PerlinNoise.create(new LegacyRandomSource(202L), -15,
+                1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+        PerlinNoise mainNoise = PerlinNoise.create(new LegacyRandomSource(303L), -7,
+                1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+
+        NoiseTablePool pool = new NoiseTablePool();
+        int slot = pool.addBlendedNoise(mainNoise, minLimit, maxLimit, 0.25, 0.125, 80.0, 160.0, 8.0);
+        assertEquals(0, slot);
+
+        DensityProgram program = new DensityProgram(
+                new int[]{DensityOp.OP_BLENDED_NOISE},
+                new int[]{slot},
+                new double[0],
+                new double[0],
+                new int[0],
+                new double[0],
+                new double[0],
+                pool.toNoiseEntriesArray(),
+                pool.toNoiseScalarsArray(),
+                pool.toFlatPermTables(),
+                pool.toOctaveParamsArray(),
+                new DensityFunction[0],
+                4,
+                true
+        );
+
+        int chunkCount = 4;
+        int[] xs = new int[]{-2, -1, 0, 1};
+        int[] zs = new int[]{-1, 0, 1, 2};
+        int minY = -64;
+        int cellH = 8;
+        int cellCountY = 49;
+
+        try (CudaComputeEngine cuda = new CudaComputeEngine()) {
+            float[] gpuOut = cuda.evaluateDensityBatch(program, xs, zs, minY, cellH, cellCountY);
+            double[] stack = new double[program.getMaxStackDepth()];
+            float maxDiff = 0.0f;
+            int pointsPerChunk = 25 * cellCountY;
+
+            for (int c = 0; c < chunkCount; c++) {
+                int baseX = xs[c] << 4;
+                int baseZ = zs[c] << 4;
+                for (int cz = 0; cz < 5; cz++) {
+                    int bz = baseZ + cz * 4;
+                    for (int cx = 0; cx < 5; cx++) {
+                        int bx = baseX + cx * 4;
+                        int colOffset = c * pointsPerChunk + (cz * 5 + cx) * cellCountY;
+                        for (int cy = 0; cy < cellCountY; cy++) {
+                            int by = minY + cy * cellH;
+                            float cpuProg = (float) program.evaluate(bx, by, bz, stack);
+                            float gpuVal = gpuOut[colOffset + cy];
+
+                            float diff = Math.abs(gpuVal - cpuProg);
+                            if (diff > maxDiff) {
+                                maxDiff = diff;
+                            }
+                            assertTrue(diff < 1e-5f,
+                                    "CUDA BlendedNoise mismatch at (" + bx + "," + by + "," + bz + "): gpu=" + gpuVal + " cpu=" + cpuProg);
+                        }
+                    }
+                }
+            }
+            System.out.printf("[CUDA BLENDED NOISE PARITY] %d points across 4 chunks, maxDiff=%.8f%n",
+                    chunkCount * pointsPerChunk, maxDiff);
+        }
+    }
 }

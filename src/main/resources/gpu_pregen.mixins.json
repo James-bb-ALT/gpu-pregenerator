@@ -7,7 +7,19 @@
   "mixins": [
     "NoiseBasedChunkGeneratorMixin",
     "NoiseChunkMixin",
-    "NoiseInterpolatorAccessor"
+    "NoiseInterpolatorAccessor",
+    "density.Ap2Accessor",
+    "density.ClampAccessor",
+    "density.ConstantAccessor",
+    "density.MappedAccessor",
+    "density.NoiseAccessor",
+    "density.RangeChoiceAccessor",
+    "density.ShiftAAccessor",
+    "density.ShiftBAccessor",
+    "density.ShiftAccessor",
+    "density.ShiftedNoiseAccessor",
+    "density.WeirdScaledAccessor",
+    "density.YClampedGradientAccessor"
   ],
   "client": [],
   "injectors": {

@@ -1,9 +1,5 @@
 package dev.gpupregen.noise;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.mojang.serialization.Codec;
-import com.mojang.serialization.JsonOps;
 import dev.gpupregen.GpuPregenMod;
 import dev.gpupregen.mixin.density.Ap2Accessor;
 import dev.gpupregen.mixin.density.ClampAccessor;
@@ -17,6 +13,7 @@ import dev.gpupregen.mixin.density.ShiftBAccessor;
 import dev.gpupregen.mixin.density.ShiftedNoiseAccessor;
 import dev.gpupregen.mixin.density.WeirdScaledAccessor;
 import dev.gpupregen.mixin.density.YClampedGradientAccessor;
+import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 
@@ -51,10 +48,41 @@ public final class DensityCompiler {
     private int maxDepth = 0;
     private boolean pureGpuCompatible = true;
 
+    private static volatile boolean codecsInitialized = false;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_ADD;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_MUL;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_MIN;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_MAX;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_ABS;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_SQUARE;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_CUBE;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_HALF_NEG;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_QUARTER_NEG;
+    private static KeyDispatchDataCodec<? extends DensityFunction> CODEC_SQUEEZE;
+
+    private static void ensureCodecsInitialized() {
+        if (codecsInitialized) {
+            return;
+        }
+        DensityFunction z = DensityFunctions.zero();
+        CODEC_ADD = DensityFunctions.add(z, z).codec();
+        CODEC_MUL = DensityFunctions.mul(z, z).codec();
+        CODEC_MIN = DensityFunctions.min(z, z).codec();
+        CODEC_MAX = DensityFunctions.max(z, z).codec();
+        CODEC_ABS = z.abs().codec();
+        CODEC_SQUARE = z.square().codec();
+        CODEC_CUBE = z.cube().codec();
+        CODEC_HALF_NEG = z.halfNegative().codec();
+        CODEC_QUARTER_NEG = z.quarterNegative().codec();
+        CODEC_SQUEEZE = z.squeeze().codec();
+        codecsInitialized = true;
+    }
+
     private DensityCompiler() {
     }
 
     public static DensityProgram compile(DensityFunction root) {
+        ensureCodecsInitialized();
         DensityCompiler compiler = new DensityCompiler();
         compiler.emitNode(root);
         return compiler.build();
@@ -95,13 +123,11 @@ public final class DensityCompiler {
             return;
         }
         if (node instanceof Ap2Accessor ap2) {
-            int op = switch (readCodecField(node, "type")) {
-                case "minecraft:add" -> DensityOp.OP_ADD;
-                case "minecraft:mul" -> DensityOp.OP_MUL;
-                case "minecraft:min" -> DensityOp.OP_MIN;
-                case "minecraft:max" -> DensityOp.OP_MAX;
-                default -> -1;
-            };
+            KeyDispatchDataCodec<? extends DensityFunction> c = node.codec();
+            int op = (c == CODEC_ADD) ? DensityOp.OP_ADD
+                    : (c == CODEC_MUL) ? DensityOp.OP_MUL
+                    : (c == CODEC_MIN) ? DensityOp.OP_MIN
+                    : (c == CODEC_MAX) ? DensityOp.OP_MAX : -1;
             if (op != -1) {
                 emitNode(ap2.gpuPregen$arg1());
                 emitNode(ap2.gpuPregen$arg2());
@@ -110,15 +136,13 @@ public final class DensityCompiler {
             }
         }
         if (node instanceof MappedAccessor mapped) {
-            int op = switch (readCodecField(node, "type")) {
-                case "minecraft:abs" -> DensityOp.OP_ABS;
-                case "minecraft:square" -> DensityOp.OP_SQUARE;
-                case "minecraft:cube" -> DensityOp.OP_CUBE;
-                case "minecraft:half_negative" -> DensityOp.OP_HALF_NEGATIVE;
-                case "minecraft:quarter_negative" -> DensityOp.OP_QUARTER_NEGATIVE;
-                case "minecraft:squeeze" -> DensityOp.OP_SQUEEZE;
-                default -> -1;
-            };
+            KeyDispatchDataCodec<? extends DensityFunction> c = node.codec();
+            int op = (c == CODEC_ABS) ? DensityOp.OP_ABS
+                    : (c == CODEC_SQUARE) ? DensityOp.OP_SQUARE
+                    : (c == CODEC_CUBE) ? DensityOp.OP_CUBE
+                    : (c == CODEC_HALF_NEG) ? DensityOp.OP_HALF_NEGATIVE
+                    : (c == CODEC_QUARTER_NEG) ? DensityOp.OP_QUARTER_NEGATIVE
+                    : (c == CODEC_SQUEEZE) ? DensityOp.OP_SQUEEZE : -1;
             if (op != -1) {
                 emitNode(mapped.gpuPregen$input());
                 emit(op, 0, 0);
@@ -184,7 +208,8 @@ public final class DensityCompiler {
                 int slot = noisePool.addNormalNoise(holder.noise(), 1.0, 1.0);
                 if (slot >= 0) {
                     emitNode(wss.gpuPregen$input());
-                    int op = "type_2".equals(readCodecField(node, "rarity_value_mapper"))
+                    // TYPE1 has maxRarity=2.0, TYPE2 has maxRarity=3.0
+                    int op = node.maxValue() > holder.maxValue() * 2.5
                             ? DensityOp.OP_WEIRD_SCALED_T2
                             : DensityOp.OP_WEIRD_SCALED_T1;
                     emit(op, slot, 0);
@@ -245,22 +270,6 @@ public final class DensityCompiler {
         int idx = fallbackNodes.size();
         fallbackNodes.add(node);
         emit(DensityOp.OP_FALLBACK_NODE, idx, +1);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static String readCodecField(DensityFunction node, String fieldName) {
-        try {
-            Codec<DensityFunction> codec = (Codec<DensityFunction>) node.codec().codec();
-            JsonElement elem = codec.encodeStart(JsonOps.INSTANCE, node).result().orElse(null);
-            if (elem != null && elem.isJsonObject()) {
-                JsonObject obj = elem.getAsJsonObject();
-                if (obj.has(fieldName)) {
-                    return obj.get(fieldName).getAsString();
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return "";
     }
 
     private void emitConst(double value) {

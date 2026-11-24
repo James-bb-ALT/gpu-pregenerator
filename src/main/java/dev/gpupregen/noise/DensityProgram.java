@@ -570,4 +570,86 @@ public final class DensityProgram {
             default -> -y - z;
         };
     }
+
+    public void saveBinary(java.nio.file.Path path) throws java.io.IOException {
+        try (var out = new java.io.DataOutputStream(new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(path)))) {
+            out.writeInt(maxStackDepth);
+            out.writeBoolean(pureGpuCompatible);
+            writeIntArray(out, opcodes);
+            writeIntArray(out, operands);
+            writeDoubleArray(out, constants);
+            writeDoubleArray(out, clampBounds);
+            writeIntArray(out, gradientYBounds);
+            writeDoubleArray(out, gradientValues);
+            writeDoubleArray(out, rangeBounds);
+            writeIntArray(out, noiseEntries);
+            writeDoubleArray(out, noiseScalars);
+            out.writeInt(permTables.length);
+            out.write(permTables);
+            writeDoubleArray(out, octaveParams);
+            writeIntArray(out, splineNodes);
+            writeFloatArray(out, splineFloats);
+            writeIntArray(out, splineChildren);
+        }
+    }
+
+    public static DensityProgram loadBinary(java.nio.file.Path path) throws java.io.IOException {
+        try (var in = new java.io.DataInputStream(new java.io.BufferedInputStream(java.nio.file.Files.newInputStream(path)))) {
+            int maxStack = in.readInt();
+            boolean pureGpu = in.readBoolean();
+            int[] ops = readIntArray(in);
+            int[] args = readIntArray(in);
+            double[] consts = readDoubleArray(in);
+            double[] clamps = readDoubleArray(in);
+            int[] gradY = readIntArray(in);
+            double[] gradV = readDoubleArray(in);
+            double[] ranges = readDoubleArray(in);
+            int[] nEntries = readIntArray(in);
+            double[] nScalars = readDoubleArray(in);
+            byte[] perms = new byte[in.readInt()];
+            in.readFully(perms);
+            double[] octs = readDoubleArray(in);
+            int[] sNodes = readIntArray(in);
+            float[] sFloats = readFloatArray(in);
+            int[] sChildren = readIntArray(in);
+            return new DensityProgram(
+                    ops, args, consts, clamps, gradY, gradV, ranges,
+                    nEntries, nScalars, perms, octs, sNodes, sFloats, sChildren,
+                    new DensityFunction[0], maxStack, pureGpu
+            );
+        }
+    }
+
+    private static void writeIntArray(java.io.DataOutputStream out, int[] a) throws java.io.IOException {
+        out.writeInt(a.length);
+        for (int v : a) out.writeInt(v);
+    }
+
+    private static int[] readIntArray(java.io.DataInputStream in) throws java.io.IOException {
+        int[] a = new int[in.readInt()];
+        for (int i = 0; i < a.length; i++) a[i] = in.readInt();
+        return a;
+    }
+
+    private static void writeDoubleArray(java.io.DataOutputStream out, double[] a) throws java.io.IOException {
+        out.writeInt(a.length);
+        for (double v : a) out.writeDouble(v);
+    }
+
+    private static double[] readDoubleArray(java.io.DataInputStream in) throws java.io.IOException {
+        double[] a = new double[in.readInt()];
+        for (int i = 0; i < a.length; i++) a[i] = in.readDouble();
+        return a;
+    }
+
+    private static void writeFloatArray(java.io.DataOutputStream out, float[] a) throws java.io.IOException {
+        out.writeInt(a.length);
+        for (float v : a) out.writeFloat(v);
+    }
+
+    private static float[] readFloatArray(java.io.DataInputStream in) throws java.io.IOException {
+        float[] a = new float[in.readInt()];
+        for (int i = 0; i < a.length; i++) a[i] = in.readFloat();
+        return a;
+    }
 }

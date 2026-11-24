@@ -104,6 +104,17 @@ public final class DensityCompiler {
             emitConst(0.0);
             return;
         }
+        String className = node.getClass().getName();
+        if (className.startsWith("dev.superchunk.com.ishland.c2me.opts.dfc.common.gen.")) {
+            try {
+                DensityFunction unwrapped = (DensityFunction) node.getClass().getMethod("superchunk$fallback").invoke(node);
+                if (unwrapped != null && unwrapped != node) {
+                    emitNode(unwrapped);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         if (node instanceof BlendDensityAccessor bd) {
             emitNode(bd.gpuPregen$input());
             return;

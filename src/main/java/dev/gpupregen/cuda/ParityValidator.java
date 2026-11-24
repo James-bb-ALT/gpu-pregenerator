@@ -50,10 +50,12 @@ public final class ParityValidator {
                         mismatches++;
                         kernelDisabled = true;
                         GpuPregenMod.LOGGER.error(
-                                "PARITY MISMATCH at chunk=({}, {}), xyz=({}, {}, {}): expected={} (bits=0x{}), actual={} (bits=0x{}). Disabling GPU kernel for this world.",
+                                "PARITY MISMATCH at chunk=({}, {}), xyz=({}, {}, {}): expected={} (bits=0x{}), actual={} (bits=0x{}). inst={}, maxStack={}, splines={}, noises={}. Disabling GPU kernel for this world.",
                                 cx, cz, bx, by, bz,
                                 expected, Integer.toHexString(Float.floatToRawIntBits(expected)),
-                                actual, Integer.toHexString(Float.floatToRawIntBits(actual))
+                                actual, Integer.toHexString(Float.floatToRawIntBits(actual)),
+                                program.getInstructionCount(), program.getMaxStackDepth(),
+                                program.getSplineNodes().length / 4, program.getNoiseEntries().length / 4
                         );
                         return false;
                     }

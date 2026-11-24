@@ -187,11 +187,11 @@ static const char* SMOKE_PTX_2 = R"PTX(
 {
     .local .f64 l_stack[64];
     .local .f64 l_vars[64];
-    .local .s32 s_ref[12];
-    .local .s32 s_state[12];
-    .local .s32 s_idx[12];
-    .local .f32 s_t[12];
-    .local .f32 s_v0[12];
+    .local .s32 s_ref[32];
+    .local .s32 s_state[32];
+    .local .s32 s_idx[32];
+    .local .f32 s_t[32];
+    .local .f32 s_v0[32];
     .reg .pred %p<8>;
     .reg .b32 %r<56>;
     .reg .b64 %rd<42>;
@@ -253,6 +253,16 @@ static const char* SMOKE_PTX_2 = R"PTX(
 
     mov.u32 %r17, 0; // sp = 0
     mov.u32 %r18, 0; // i = 0
+    mov.u32 %r28, 0;
+ZERO_VARS_LOOP:
+    setp.ge.u32 %p1, %r28, 64;
+    @%p1 bra IR_LOOP;
+    cvt.u64.u32 %rd12, %r28; shl.b64 %rd12, %rd12, 3;
+    mov.u64 %rd13, l_vars; add.u64 %rd13, %rd13, %rd12;
+    mov.f64 %fd1, 0d0000000000000000;
+    st.local.f64 [%rd13], %fd1;
+    add.u32 %r28, %r28, 1;
+    bra ZERO_VARS_LOOP;
 
 IR_LOOP:
     setp.ge.u32 %p1, %r18, %r2;
@@ -1726,6 +1736,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         if (len > 0) {
             jint* ptr = env->GetIntArrayElements(arr, nullptr);
             ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            ctx->api.cuStreamSynchronize(stream);
             env->ReleaseIntArrayElements(arr, ptr, JNI_ABORT);
         }
         return devPtr;
@@ -1737,6 +1748,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         if (len > 0) {
             jfloat* ptr = env->GetFloatArrayElements(arr, nullptr);
             ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            ctx->api.cuStreamSynchronize(stream);
             env->ReleaseFloatArrayElements(arr, ptr, JNI_ABORT);
         }
         return devPtr;
@@ -1748,6 +1760,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         if (len > 0) {
             jdouble* ptr = env->GetDoubleArrayElements(arr, nullptr);
             ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            ctx->api.cuStreamSynchronize(stream);
             env->ReleaseDoubleArrayElements(arr, ptr, JNI_ABORT);
         }
         return devPtr;
@@ -1759,6 +1772,7 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         if (len > 0) {
             jbyte* ptr = env->GetByteArrayElements(arr, nullptr);
             ctx->api.cuMemcpyHtoDAsync_v2(devPtr, ptr, bytes, stream);
+            ctx->api.cuStreamSynchronize(stream);
             env->ReleaseByteArrayElements(arr, ptr, JNI_ABORT);
         }
         return devPtr;

@@ -40,6 +40,12 @@ minecraft {
         }
         server {
             property 'forge.enabledGameTestNamespaces', mod_id
+            if (System.getProperty('gpupregen.autotest.radius')) {
+                property 'gpupregen.autotest.radius', System.getProperty('gpupregen.autotest.radius')
+            }
+            if (System.getProperty('gpupregen.autotest.halt')) {
+                property 'gpupregen.autotest.halt', System.getProperty('gpupregen.autotest.halt')
+            }
             args '--nogui'
         }
         gameTestServer {

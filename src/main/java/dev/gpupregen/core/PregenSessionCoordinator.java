@@ -1,13 +1,11 @@
 package dev.gpupregen.core;
 
 import dev.gpupregen.GpuPregenMod;
-import dev.gpupregen.client.PregenProgressScreen;
 import dev.gpupregen.compat.ModpackCompatGuard;
 import dev.gpupregen.gpu.ChunkComputeEngine;
 import dev.gpupregen.gpu.ComputeEngineFactory;
 import dev.gpupregen.state.PregenConfig;
 import dev.gpupregen.state.WorldPregenSavedData;
-import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -48,6 +46,17 @@ public final class PregenSessionCoordinator {
         }
 
         WorldPregenSavedData savedData = WorldPregenSavedData.getOrCreate(overworld);
+        String autoRadiusProp = System.getProperty("gpupregen.autotest.radius");
+        if (!savedData.isCompleted() && autoRadiusProp != null && !autoRadiusProp.isBlank()) {
+            try {
+                int autoRadius = Integer.parseInt(autoRadiusProp.trim());
+                if (autoRadius > 0) {
+                    PregenConfig.setChunkRadius(autoRadius);
+                    PregenConfig.armForFirstLaunch();
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
         if (savedData.isCompleted() || !PregenConfig.isArmedForFirstLaunch()) {
             PregenConfig.disarm();
             return;
@@ -82,8 +91,11 @@ public final class PregenSessionCoordinator {
                 centerChunkX, centerChunkZ, radius, totalChunks, activeBackendName);
 
         if (FMLEnvironment.dist == Dist.CLIENT) {
-            Minecraft mc = Minecraft.getInstance();
-            mc.execute(() -> mc.setScreen(new PregenProgressScreen(null)));
+            try {
+                Class.forName("dev.gpupregen.client.ClientProgressOpener").getMethod("open").invoke(null);
+            } catch (Throwable t) {
+                GpuPregenMod.LOGGER.warn("Failed to open client pregen progress screen: {}", t.toString());
+            }
         }
     }
 
@@ -141,9 +153,21 @@ public final class PregenSessionCoordinator {
             WorldPregenSavedData savedData = WorldPregenSavedData.getOrCreate(activeOverworld);
             savedData.markCompleted(activeRadius, completedChunks);
         }
-        GpuPregenMod.LOGGER.info("First-launch pregeneration {} ({}/{} chunks)",
-                cancelled ? "cancelled" : "completed", completedChunks, totalChunks);
+        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);
+        double avgRate = (completedChunks * 1000.0) / elapsedMs;
+        GpuPregenMod.LOGGER.info(
+                "First-launch pregeneration {} ({}/{} chunks in {}s, avg {} chunks/s)",
+                cancelled ? "cancelled" : "completed",
+                completedChunks,
+                totalChunks,
+                String.format("%.2f", elapsedMs / 1000.0),
+                String.format("%.2f", avgRate));
+        boolean autoHalt = Boolean.getBoolean("gpupregen.autotest.halt");
+        var serverToHalt = activeOverworld != null ? activeOverworld.getServer() : null;
         activeOverworld = null;
+        if (!cancelled && autoHalt && serverToHalt != null) {
+            serverToHalt.halt(false);
+        }
     }
 
     public static void requestCancel() {

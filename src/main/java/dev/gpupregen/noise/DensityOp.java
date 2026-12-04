@@ -35,6 +35,7 @@ public final class DensityOp {
     public static final int OP_SPLINE_EVAL = 27;
     public static final int OP_RECIPROCAL = 28;
     public static final int OP_BLENDED_NOISE = 29;
+    public static final int OP_END_ISLANDS = 30;
 
     private DensityOp() {
     }

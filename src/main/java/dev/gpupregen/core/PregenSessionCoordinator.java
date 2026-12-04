@@ -21,13 +21,23 @@ import net.minecraftforge.fml.loading.FMLEnvironment;
  */
 public final class PregenSessionCoordinator {
 
+    private static final long POST_PHASE_GRACE_MS = 2500L;
+    private static final long POST_PHASE_IDLE_HOLD_MS = 2000L;
+    private static final long POST_PHASE_TIMEOUT_MS = 90_000L;
+
     private static volatile boolean running = false;
     private static volatile boolean cancelRequested = false;
+    private static volatile boolean skipWaitRequested = false;
     private static volatile long totalChunks = 0L;
     private static volatile long completedChunks = 0L;
     private static volatile double chunksPerSecond = 0.0;
     private static volatile String activeBackendName = "Detecting...";
     private static volatile long startTimeMs = 0L;
+    private static volatile long waitPhaseStartMs = 0L;
+    private static volatile long waitPhaseIdleSinceMs = 0L;
+    private static volatile int waitDhQueued = 0;
+    private static volatile int[] waitDioramaStatus = new int[]{0, 100, 0, 1};
+    private static long lastProgressLogMs = 0L;
 
     private static ServerLevel activeOverworld;
     private static HilbertChunkWorker activeWorker;
@@ -70,9 +80,10 @@ public final class PregenSessionCoordinator {
         }
 
         BlockPos spawnPos = overworld.getSharedSpawnPos();
-        int centerChunkX = spawnPos.getX() >> 4;
-        int centerChunkZ = spawnPos.getZ() >> 4;
+        int centerChunkX = (spawnPos.getX() >> 4) + Integer.getInteger("gpupregen.autotest.offsetX", 0);
+        int centerChunkZ = (spawnPos.getZ() >> 4) + Integer.getInteger("gpupregen.autotest.offsetZ", 0);
 
+        ModpackCompatGuard.setActivePhase(ModpackCompatGuard.PregenPhase.CHUNKS);
         ModpackCompatGuard.onPregenStart();
         activeComputeEngine = ComputeEngineFactory.createBestAvailable(PregenConfig.isForceCpuFallback());
         activeOverworld = overworld;
@@ -84,6 +95,12 @@ public final class PregenSessionCoordinator {
         activeBackendName = activeComputeEngine.getDeviceDescription();
         startTimeMs = System.currentTimeMillis();
         cancelRequested = false;
+        skipWaitRequested = false;
+        waitPhaseStartMs = 0L;
+        waitPhaseIdleSinceMs = 0L;
+        StageTimingTracker.reset();
+        SurfaceRuleNormalizer.resetStats();
+        BiomeColumnAccelerator.resetStats();
         running = true;
 
         GpuPregenMod.LOGGER.info(
@@ -101,43 +118,212 @@ public final class PregenSessionCoordinator {
 
     @SubscribeEvent
     public static void onServerTick(TickEvent.ServerTickEvent event) {
-        if (!running || event.phase != TickEvent.Phase.END || activeWorker == null) {
+        if (event.phase == TickEvent.Phase.END) {
+            pumpStep();
+        }
+    }
+
+    private static void pumpStep() {
+        if (!running) {
             return;
         }
 
         if (cancelRequested) {
-            finishSession(true);
+            finalizeAndExit(true);
             return;
         }
 
-        boolean done = false;
-        long tickDeadlineNs = System.nanoTime() + 40_000_000L; // 40ms cooperative pump per server tick
-        do {
-            done = activeWorker.step();
-            if (done || cancelRequested) {
-                break;
+        if (activeOverworld != null) {
+            for (net.minecraft.server.level.ServerPlayer p : activeOverworld.players()) {
+                p.invulnerableTime = Math.max(p.invulnerableTime, 40);
+                p.setDeltaMovement(0.0D, 0.0D, 0.0D);
+                p.fallDistance = 0.0F;
             }
-            Thread.yield();
-        } while (System.nanoTime() < tickDeadlineNs);
+        }
 
-        completedChunks = activeWorker.getCompletedChunks();
+        ModpackCompatGuard.PregenPhase phase = ModpackCompatGuard.getActivePhase();
+        if (phase == ModpackCompatGuard.PregenPhase.CHUNKS) {
+            if (activeWorker == null) {
+                finalizeAndExit(true);
+                return;
+            }
+            boolean done = false;
+            long tickDeadlineNs = System.nanoTime() + 120_000_000L; // 120ms cooperative pump per tick while world render is paused
+            do {
+                done = activeWorker.step();
+                if (done || cancelRequested || !activeWorker.hasPendingDispatchOrInFlight()) {
+                    break;
+                }
+                java.util.concurrent.locks.LockSupport.parkNanos(100_000L);
+            } while (System.nanoTime() < tickDeadlineNs);
 
-        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);
-        chunksPerSecond = (completedChunks * 1000.0) / elapsedMs;
+            completedChunks = activeWorker.getCompletedChunks();
 
-        if (done) {
-            finishSession(false);
+            long nowMs = System.currentTimeMillis();
+            long elapsedMs = Math.max(1L, nowMs - startTimeMs);
+            chunksPerSecond = (completedChunks * 1000.0) / elapsedMs;
+            if (nowMs - lastProgressLogMs >= 5000L) {
+                lastProgressLogMs = nowMs;
+                GpuPregenMod.LOGGER.info(
+                        "Pregen progress: {}/{} chunks ({} chunks/s), cacheSize={}, hits={}, misses={}",
+                        completedChunks, totalChunks, String.format("%.2f", chunksPerSecond),
+                        GpuDensityCache.size(), GpuDensityCache.getHits(), GpuDensityCache.getMisses());
+            }
+
+            if (done) {
+                completeChunkPhase();
+            }
+            return;
+        }
+
+        long nowMs = System.currentTimeMillis();
+        long phaseElapsedMs = nowMs - waitPhaseStartMs;
+        if (phase == ModpackCompatGuard.PregenPhase.DISTANT_HORIZONS) {
+            waitDhQueued = ModpackCompatGuard.getDhQueuedCount();
+            if (skipWaitRequested || phaseElapsedMs >= POST_PHASE_TIMEOUT_MS) {
+                skipWaitRequested = false;
+                GpuPregenMod.LOGGER.info("Distant Horizons wait phase ended (queued={}, elapsed={}ms, skipped={}).",
+                        waitDhQueued, phaseElapsedMs, phaseElapsedMs < POST_PHASE_TIMEOUT_MS);
+                advanceFromDhPhase();
+                return;
+            }
+            if (phaseElapsedMs >= POST_PHASE_GRACE_MS) {
+                if (waitDhQueued <= 0) {
+                    if (waitPhaseIdleSinceMs == 0L) {
+                        waitPhaseIdleSinceMs = nowMs;
+                    } else if (nowMs - waitPhaseIdleSinceMs >= POST_PHASE_IDLE_HOLD_MS) {
+                        GpuPregenMod.LOGGER.info("Distant Horizons queue drained cleanly in {}ms.", phaseElapsedMs);
+                        advanceFromDhPhase();
+                    }
+                } else {
+                    waitPhaseIdleSinceMs = 0L;
+                }
+            }
+            return;
+        }
+
+        if (phase == ModpackCompatGuard.PregenPhase.DIORAMA) {
+            int[] status = ModpackCompatGuard.getDioramaStatus();
+            waitDioramaStatus = status;
+            boolean dioramaDone = status[3] == 1;
+            if (skipWaitRequested || phaseElapsedMs >= POST_PHASE_TIMEOUT_MS) {
+                skipWaitRequested = false;
+                GpuPregenMod.LOGGER.info("Diorama wait phase ended (chunksLeft={}, baking={}, elapsed={}ms).",
+                        status[0], status[2], phaseElapsedMs);
+                finalizeAndExit(false);
+                return;
+            }
+            if (phaseElapsedMs >= POST_PHASE_GRACE_MS) {
+                if (dioramaDone) {
+                    if (waitPhaseIdleSinceMs == 0L) {
+                        waitPhaseIdleSinceMs = nowMs;
+                    } else if (nowMs - waitPhaseIdleSinceMs >= POST_PHASE_IDLE_HOLD_MS) {
+                        GpuPregenMod.LOGGER.info("Diorama tile baking/import finished cleanly in {}ms.", phaseElapsedMs);
+                        finalizeAndExit(false);
+                    }
+                } else {
+                    waitPhaseIdleSinceMs = 0L;
+                }
+            }
         }
     }
 
     @SubscribeEvent
     public static void onServerStopping(ServerStoppingEvent event) {
         if (running) {
-            finishSession(true);
+            finalizeAndExit(true);
+        }
+        GpuPregenMod.LOGGER.info("{}", DormantTelemetry.formatSummary());
+    }
+
+    private static void completeChunkPhase() {
+        long finalHits = GpuDensityCache.getHits();
+        long finalMisses = GpuDensityCache.getMisses();
+        long fullChunkApplied = GpuDensityCache.getFullChunkApplied();
+        long colProbesApplied = GpuDensityCache.getColProbeApplied();
+        long fastAirCells = GpuDensityCache.getFastAirCells();
+        long fastSolidCells = GpuDensityCache.getFastSolidCells();
+        long veinGridsApplied = GpuDensityCache.getVeinGridsApplied();
+        long fillSliceCancelled = GpuDensityCache.getFillSliceCancelled();
+        long doFillAirSkips = GpuDensityCache.getDoFillFastAirSkips();
+        long doFillSolidCells = GpuDensityCache.getDoFillFastSolidCells();
+        if (activeWorker != null) {
+            activeWorker.cleanup();
+            completedChunks = activeWorker.getCompletedChunks();
+            activeWorker = null;
+        }
+        if (activeComputeEngine != null) {
+            activeComputeEngine.close();
+            activeComputeEngine = null;
+        }
+        if (activeOverworld != null) {
+            WorldPregenSavedData savedData = WorldPregenSavedData.getOrCreate(activeOverworld);
+            savedData.markCompleted(activeRadius, completedChunks);
+        }
+        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);
+        double avgRate = (completedChunks * 1000.0) / elapsedMs;
+        GpuPregenMod.LOGGER.info(
+                "First-launch pregeneration completed ({}/{} chunks in {}s, avg {} chunks/s, gpuCacheHits={}, gpuCacheMisses={}, gpuFullChunks={}, gpuColProbes={}, fastAirCells={}, fastSolidCells={}, veinGridsApplied={}, fillSliceCancelled={}, doFillAirSkips={}, doFillSolidCells={})",
+                completedChunks,
+                totalChunks,
+                String.format("%.2f", elapsedMs / 1000.0),
+                String.format("%.2f", avgRate),
+                finalHits,
+                finalMisses,
+                fullChunkApplied,
+                colProbesApplied,
+                fastAirCells,
+                fastSolidCells,
+                veinGridsApplied,
+                fillSliceCancelled,
+                doFillAirSkips,
+                doFillSolidCells);
+        GpuPregenMod.LOGGER.info("Pregen stage breakdown: {}", StageTimingTracker.formatSummary());
+        GpuPregenMod.LOGGER.info("Surface rule specialization: {}", SurfaceRuleNormalizer.formatSummary());
+        GpuPregenMod.LOGGER.info("Biome column acceleration: {}", BiomeColumnAccelerator.formatSummary());
+        if (activeOverworld != null) {
+            ChunkParityComparer.runIfConfigured(
+                    activeOverworld,
+                    activeOverworld.getSharedSpawnPos().getX() >> 4,
+                    activeOverworld.getSharedSpawnPos().getZ() >> 4);
+        }
+        if (Boolean.getBoolean("gpupregen.autotest.halt")) {
+            finalizeAndExit(false);
+            return;
+        }
+        if (net.minecraftforge.fml.ModList.get().isLoaded("distanthorizons")) {
+            enterDhPhase();
+        } else {
+            advanceFromDhPhase();
         }
     }
 
-    private static void finishSession(boolean cancelled) {
+    private static void enterDhPhase() {
+        skipWaitRequested = false;
+        waitPhaseStartMs = System.currentTimeMillis();
+        waitPhaseIdleSinceMs = 0L;
+        waitDhQueued = ModpackCompatGuard.getDhQueuedCount();
+        ModpackCompatGuard.setActivePhase(ModpackCompatGuard.PregenPhase.DISTANT_HORIZONS);
+        ModpackCompatGuard.restoreDhOnly();
+        GpuPregenMod.LOGGER.info("Entering sequential post-pregen phase: DISTANT_HORIZONS (queued={}).", waitDhQueued);
+    }
+
+    private static void advanceFromDhPhase() {
+        if (net.minecraftforge.fml.ModList.get().isLoaded("diorama")) {
+            skipWaitRequested = false;
+            waitPhaseStartMs = System.currentTimeMillis();
+            waitPhaseIdleSinceMs = 0L;
+            ModpackCompatGuard.setActivePhase(ModpackCompatGuard.PregenPhase.DIORAMA);
+            ModpackCompatGuard.triggerDioramaRescan();
+            waitDioramaStatus = ModpackCompatGuard.getDioramaStatus();
+            GpuPregenMod.LOGGER.info("Entering sequential post-pregen phase: DIORAMA (chunksLeft={}, baking={}).",
+                    waitDioramaStatus[0], waitDioramaStatus[2]);
+        } else {
+            finalizeAndExit(false);
+        }
+    }
+
+    private static void finalizeAndExit(boolean cancelled) {
         running = false;
         if (activeWorker != null) {
             activeWorker.cleanup();
@@ -149,19 +335,19 @@ public final class PregenSessionCoordinator {
             activeComputeEngine = null;
         }
         ModpackCompatGuard.onPregenEnd();
-        if (activeOverworld != null) {
-            WorldPregenSavedData savedData = WorldPregenSavedData.getOrCreate(activeOverworld);
-            savedData.markCompleted(activeRadius, completedChunks);
+        if (cancelled) {
+            if (activeOverworld != null) {
+                WorldPregenSavedData savedData = WorldPregenSavedData.getOrCreate(activeOverworld);
+                savedData.markCompleted(activeRadius, completedChunks);
+            }
+            long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);
+            double avgRate = (completedChunks * 1000.0) / elapsedMs;
+            GpuPregenMod.LOGGER.info(
+                    "First-launch pregeneration cancelled ({}/{} chunks in {}s, avg {} chunks/s)",
+                    completedChunks, totalChunks,
+                    String.format("%.2f", elapsedMs / 1000.0),
+                    String.format("%.2f", avgRate));
         }
-        long elapsedMs = Math.max(1L, System.currentTimeMillis() - startTimeMs);
-        double avgRate = (completedChunks * 1000.0) / elapsedMs;
-        GpuPregenMod.LOGGER.info(
-                "First-launch pregeneration {} ({}/{} chunks in {}s, avg {} chunks/s)",
-                cancelled ? "cancelled" : "completed",
-                completedChunks,
-                totalChunks,
-                String.format("%.2f", elapsedMs / 1000.0),
-                String.format("%.2f", avgRate));
         boolean autoHalt = Boolean.getBoolean("gpupregen.autotest.halt");
         var serverToHalt = activeOverworld != null ? activeOverworld.getServer() : null;
         activeOverworld = null;
@@ -174,8 +360,24 @@ public final class PregenSessionCoordinator {
         cancelRequested = true;
     }
 
+    public static void skipCurrentWaitPhase() {
+        skipWaitRequested = true;
+    }
+
+    public static int getWaitDhQueued() {
+        return waitDhQueued;
+    }
+
+    public static int[] getWaitDioramaStatus() {
+        return waitDioramaStatus;
+    }
+
     public static boolean isRunning() {
         return running;
+    }
+
+    public static boolean isCancelRequested() {
+        return cancelRequested;
     }
 
     public static long getTotalChunks() {

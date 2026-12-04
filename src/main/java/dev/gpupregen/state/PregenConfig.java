@@ -12,6 +12,7 @@ public final class PregenConfig {
 
     private static int chunkRadius = DEFAULT_RADIUS;
     private static boolean forceCpuFallback = false;
+    private static boolean openClFp32 = Boolean.getBoolean("gpupregen.opencl.fp32");
     private static boolean armedForFirstLaunch = false;
 
     private PregenConfig() {
@@ -31,6 +32,14 @@ public final class PregenConfig {
 
     public static void setForceCpuFallback(boolean forceCpu) {
         forceCpuFallback = forceCpu;
+    }
+
+    public static boolean isOpenClFp32() {
+        return openClFp32;
+    }
+
+    public static void setOpenClFp32(boolean fp32) {
+        openClFp32 = fp32;
     }
 
     public static boolean isArmedForFirstLaunch() {

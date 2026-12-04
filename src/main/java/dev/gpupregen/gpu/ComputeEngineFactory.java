@@ -1,6 +1,7 @@
 package dev.gpupregen.gpu;
 
 import dev.gpupregen.GpuPregenMod;
+import dev.gpupregen.compat.ModpackCompatGuard;
 import dev.gpupregen.gpu.cuda.CudaComputeEngine;
 import dev.gpupregen.gpu.opencl.OpenClComputeEngine;
 import dev.gpupregen.gpu.vulkan.VulkanComputeEngine;
@@ -20,18 +21,26 @@ public final class ComputeEngineFactory {
         if (forceCpuFallback) {
             return new CpuComputeEngine();
         }
+        if (ModpackCompatGuard.isSuperChunkGpuActive()) {
+            GpuPregenMod.LOGGER.info("SuperChunk gpu.enabled=true detected; yielding GPU to SuperChunk and using cooperative CPU fallback.");
+            return new CpuComputeEngine();
+        }
 
-        // Tier 1a: Native NVIDIA CUDA JNI (if gpu_pregen_cuda.dll is present)
-        try {
-            CudaComputeEngine cuda = new CudaComputeEngine();
-            if (cuda.selfTest()) {
-                GpuPregenMod.LOGGER.info("Using Tier 1a GPU Compute Engine: {}", cuda.getDeviceDescription());
-                return cuda;
+        boolean preferOpenCl = Boolean.getBoolean("gpupregen.preferOpenCl");
+
+        // Tier 1a: Native NVIDIA CUDA JNI (if gpu_pregen_cuda.dll is present and OpenCL is not explicitly preferred)
+        if (!preferOpenCl) {
+            try {
+                CudaComputeEngine cuda = new CudaComputeEngine();
+                if (cuda.selfTest()) {
+                    GpuPregenMod.LOGGER.info("Using Tier 1a GPU Compute Engine: {}", cuda.getDeviceDescription());
+                    return cuda;
+                }
+                cuda.close();
+                GpuPregenMod.LOGGER.warn("NVIDIA CUDA JNI self-test failed; trying OpenCL.");
+            } catch (Throwable t) {
+                GpuPregenMod.LOGGER.debug("NVIDIA CUDA JNI unavailable ({}); trying OpenCL.", t.getMessage());
             }
-            cuda.close();
-            GpuPregenMod.LOGGER.warn("NVIDIA CUDA JNI self-test failed; trying OpenCL.");
-        } catch (Throwable t) {
-            GpuPregenMod.LOGGER.debug("NVIDIA CUDA JNI unavailable ({}); trying OpenCL.", t.getMessage());
         }
 
         // Tier 1b / Cross-Vendor: OpenCL 3.0 (runs natively on NVIDIA CUDA & AMD Radeon with zero extra DLLs)

@@ -44,6 +44,7 @@ public final class DensityCompiler {
     private final SplineTablePool splinePool = new SplineTablePool();
     private final Map<DensityFunction, Integer> coordVarMap = new IdentityHashMap<>();
     private int nextVarIdx = 0;
+    private int branchDepth = 0;
     private final List<DensityFunction> fallbackNodes = new ArrayList<>();
     private final Set<String> loggedUnsupported = new HashSet<>();
 
@@ -268,31 +269,57 @@ public final class DensityCompiler {
             rangeBounds.add(rc.gpuPregen$maxExclusive());
             int checkPc = opcodes.size();
             emit(DensityOp.OP_RANGE_CHECK, rangeIdx, -1);
-            emitNode(rc.gpuPregen$whenInRange());
-            int jumpPc = opcodes.size();
-            emit(DensityOp.OP_JUMP, 0, -1);
-            int falseTarget = opcodes.size();
-            operands.set(checkPc, (falseTarget << 16) | (rangeIdx & 0xFFFF));
-            emitNode(rc.gpuPregen$whenOutOfRange());
-            int endTarget = opcodes.size();
-            operands.set(jumpPc, endTarget);
+            Map<DensityFunction, Integer> savedVars = new IdentityHashMap<>(coordVarMap);
+            int savedNextVar = nextVarIdx;
+            branchDepth++;
+            try {
+                emitNode(rc.gpuPregen$whenInRange());
+                int jumpPc = opcodes.size();
+                emit(DensityOp.OP_JUMP, 0, -1);
+                int falseTarget = opcodes.size();
+                operands.set(checkPc, (falseTarget << 16) | (rangeIdx & 0xFFFF));
+                coordVarMap.clear();
+                coordVarMap.putAll(savedVars);
+                nextVarIdx = savedNextVar;
+                emitNode(rc.gpuPregen$whenOutOfRange());
+                coordVarMap.clear();
+                coordVarMap.putAll(savedVars);
+                nextVarIdx = savedNextVar;
+                int endTarget = opcodes.size();
+                operands.set(jumpPc, endTarget);
+            } finally {
+                branchDepth--;
+            }
             return;
         }
         if (node instanceof DensityFunctions.Spline sp) {
+            Map<DensityFunction, Integer> splineSavedVars = new IdentityHashMap<>(coordVarMap);
+            int splineSavedNextVar = nextVarIdx;
             int rootRef = splinePool.addSpline(sp.spline(), coordFn -> {
-                Integer existing = coordVarMap.get(coordFn);
+                DensityFunction key = unwrapForDedup(coordFn);
+                Integer existing = coordVarMap.get(key);
                 if (existing != null) {
                     return existing;
                 }
                 int varIdx = nextVarIdx++;
-                if (varIdx < 32) {
-                    coordVarMap.put(coordFn, varIdx);
+                if (varIdx < 256) {
+                    coordVarMap.put(key, varIdx);
                     emitNode(coordFn);
                     emit(DensityOp.OP_STORE_VAR, varIdx, -1);
+                    return varIdx;
                 }
-                return Math.min(varIdx, 31);
+                if (loggedUnsupported.add("SPLINE_VARS_OVERFLOW")) {
+                    GpuPregenMod.LOGGER.warn("DensityCompiler exceeded 256 spline vars (nextVarIdx={})", nextVarIdx);
+                }
+                pureGpuCompatible = false;
+                return 255;
             });
             emit(DensityOp.OP_SPLINE_EVAL, rootRef, +1);
+            if (nextVarIdx > 200) {
+                coordVarMap.clear();
+                coordVarMap.putAll(splineSavedVars);
+                nextVarIdx = splineSavedNextVar;
+            }
             return;
         }
 
@@ -304,6 +331,13 @@ public final class DensityCompiler {
         if ("BlendOffset".equals(simpleName)) {
             emit(DensityOp.OP_BLEND_OFFSET, 0, +1);
             return;
+        }
+        if ("EndIslandDensityFunction".equals(simpleName)) {
+            int permSlot = noisePool.addSimplexPermTable(node);
+            if (permSlot >= 0) {
+                emit(DensityOp.OP_END_ISLANDS, permSlot, +1);
+                return;
+            }
         }
 
         if (node.getClass().getName().startsWith("dev.worldgen.tectonic.worldgen.densityfunction.")) {
@@ -380,6 +414,31 @@ public final class DensityCompiler {
             GpuPregenMod.LOGGER.debug("Tectonic node {} fallback: {}", simpleName, t.getMessage());
             return false;
         }
+    }
+
+    private static DensityFunction unwrapForDedup(DensityFunction node) {
+        DensityFunction cur = node;
+        int guard = 0;
+        while (cur != null && guard++ < 16) {
+            if (cur instanceof DensityFunctions.HolderHolder hh) {
+                cur = hh.function().value();
+            } else if (cur instanceof DensityFunctions.MarkerOrMarked mm) {
+                cur = mm.wrapped();
+            } else if (cur.getClass().getName().startsWith("dev.superchunk.com.ishland.c2me.opts.dfc.common.gen.")) {
+                try {
+                    DensityFunction unwrapped = (DensityFunction) cur.getClass().getMethod("superchunk$fallback").invoke(cur);
+                    if (unwrapped == null || unwrapped == cur) {
+                        break;
+                    }
+                    cur = unwrapped;
+                } catch (Throwable ignored) {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        return cur;
     }
 
     private void emitConst(double value) {

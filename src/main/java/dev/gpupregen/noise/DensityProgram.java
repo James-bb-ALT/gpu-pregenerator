@@ -104,6 +104,33 @@ public final class DensityProgram {
         this.pureGpuCompatible = pureGpuCompatible;
     }
 
+    public DensityProgram withUniqueCacheSalt(int extraUnusedConstants) {
+        if (extraUnusedConstants <= 0) {
+            return this;
+        }
+        double[] saltedConstants = new double[this.constants.length + extraUnusedConstants];
+        System.arraycopy(this.constants, 0, saltedConstants, 0, this.constants.length);
+        return new DensityProgram(
+                this.opcodes,
+                this.operands,
+                saltedConstants,
+                this.clampBounds,
+                this.gradientYBounds,
+                this.gradientValues,
+                this.rangeBounds,
+                this.noiseEntries,
+                this.noiseScalars,
+                this.permTables,
+                this.octaveParams,
+                this.splineNodes,
+                this.splineFloats,
+                this.splineChildren,
+                this.fallbackNodes,
+                this.maxStackDepth,
+                this.pureGpuCompatible
+        );
+    }
+
     public int getInstructionCount() {
         return opcodes.length;
     }
@@ -182,7 +209,7 @@ public final class DensityProgram {
 
     private double evaluateInternal(int y, DensityFunction.FunctionContext ctx, int x, int z, double[] stack) {
         int sp = 0;
-        double[] vars = splineNodes.length > 0 ? new double[32] : null;
+        double[] vars = splineNodes.length > 0 ? new double[256] : null;
         for (int i = 0; i < opcodes.length; i++) {
             int op = opcodes[i];
             int arg = operands[i];
@@ -274,6 +301,7 @@ public final class DensityProgram {
                 case DensityOp.OP_SPLINE_EVAL -> stack[sp++] = evaluateSpline(arg, vars);
                 case DensityOp.OP_RECIPROCAL -> stack[sp - 1] = 1.0 / stack[sp - 1];
                 case DensityOp.OP_BLENDED_NOISE -> stack[sp++] = evaluateBlendedNoise(arg, x, y, z);
+                case DensityOp.OP_END_ISLANDS -> stack[sp++] = evaluateEndIslands(arg, x, z);
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -336,6 +364,78 @@ public final class DensityProgram {
         float a = d0 * dt - (v1 - v0);
         float b = -d1 * dt + (v1 - v0);
         return (1.0f - t) * v0 + t * v1 + t * (1.0f - t) * ((1.0f - t) * a + t * b);
+    }
+
+    private double evaluateEndIslands(int permSlot, int x, int z) {
+        int qx = x >> 3;
+        int qz = z >> 3;
+        int cx = qx / 2;
+        int cz = qz / 2;
+        int rx = qx % 2;
+        int rz = qz % 2;
+        int permOffset = permSlot * 256;
+        float f = 100.0f - (float) Math.sqrt((float) qx * (float) qx + (float) qz * (float) qz) * 8.0f;
+        f = Math.max(-100.0f, Math.min(80.0f, f));
+        for (int dx = -12; dx <= 12; dx++) {
+            for (int dz = -12; dz <= 12; dz++) {
+                long ix = cx + dx;
+                long iz = cz + dz;
+                if (ix * ix + iz * iz > 4096L && simplex2D(permOffset, (double) ix, (double) iz) < -0.9) {
+                    float g = (Math.abs((float) ix) * 3439.0f + Math.abs((float) iz) * 147.0f) % 13.0f + 9.0f;
+                    float ox = (float) (rx - dx * 2);
+                    float oz = (float) (rz - dz * 2);
+                    float h = 100.0f - (float) Math.sqrt(ox * ox + oz * oz) * g;
+                    h = Math.max(-100.0f, Math.min(80.0f, h));
+                    f = Math.max(f, h);
+                }
+            }
+        }
+        return ((double) f - 8.0) / 128.0;
+    }
+
+    private double simplex2D(int permOffset, double x, double y) {
+        double f2 = 0.5 * (Math.sqrt(3.0) - 1.0);
+        double g2 = (3.0 - Math.sqrt(3.0)) / 6.0;
+        double s = (x + y) * f2;
+        int i = (int) Math.floor(x + s);
+        int j = (int) Math.floor(y + s);
+        double t = (double) (i + j) * g2;
+        double x0 = x - ((double) i - t);
+        double y0 = y - ((double) j - t);
+        int i1 = x0 > y0 ? 1 : 0;
+        int j1 = 1 - i1;
+        double x1 = x0 - (double) i1 + g2;
+        double y1 = y0 - (double) j1 + g2;
+        double x2 = x0 - 1.0 + 2.0 * g2;
+        double y2 = y0 - 1.0 + 2.0 * g2;
+        int ii = i & 0xFF;
+        int jj = j & 0xFF;
+        int gi0 = p(permOffset, ii + p(permOffset, jj)) % 12;
+        int gi1 = p(permOffset, ii + i1 + p(permOffset, jj + j1)) % 12;
+        int gi2 = p(permOffset, ii + 1 + p(permOffset, jj + 1)) % 12;
+        double n0 = simplexCorner(gi0, x0, y0);
+        double n1 = simplexCorner(gi1, x1, y1);
+        double n2 = simplexCorner(gi2, x2, y2);
+        return 70.0 * (n0 + n1 + n2);
+    }
+
+    private static double simplexCorner(int gi, double x, double y) {
+        double t = 0.5 - x * x - y * y;
+        if (t < 0.0) {
+            return 0.0;
+        }
+        t *= t;
+        double dot = switch (gi) {
+            case 0, 4 -> x + y;
+            case 1, 5 -> -x + y;
+            case 2, 6 -> x - y;
+            case 3, 7 -> -x - y;
+            case 8 -> x;
+            case 9 -> -x;
+            case 10 -> y;
+            default -> -y;
+        };
+        return t * t * dot;
     }
 
     private double evaluateBlendedNoise(int slotIdx, int x, int y, int z) {

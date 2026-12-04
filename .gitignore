@@ -7,3 +7,6 @@ research/
 .idea/
 .vscode/
 native/build/
+cache/
+run-prod-server/
+*.obj

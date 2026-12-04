@@ -1405,7 +1405,48 @@ struct CudaWorldgenContext {
     std::mutex mtx;
     std::vector<BatchSlot> slots;
     uint64_t nextTicket = 1;
+
+    // Cached static IR program device buffers + reusable batch I/O buffers
+    bool hasIrCache = false;
+    jsize cachedInstCount = 0, cachedConstCount = 0, cachedGradYCount = 0, cachedGradValCount = 0;
+    jsize cachedClampCount = 0, cachedRangeCount = 0, cachedNoiseEntryCount = 0, cachedNoiseScalarCount = 0;
+    jsize cachedPermCount = 0, cachedOctParamCount = 0, cachedSplineNodeCount = 0, cachedSplineFloatCount = 0, cachedSplineChildCount = 0;
+    CUdeviceptr d_opcodes = 0, d_operands = 0, d_constants = 0, d_gradY = 0, d_gradV = 0, d_clamps = 0;
+    CUdeviceptr d_ranges = 0, d_noiseEntries = 0, d_noiseScalars = 0, d_permTables = 0, d_octParams = 0;
+    CUdeviceptr d_splineNodes = 0, d_splineFloats = 0, d_splineChildren = 0;
+    CUdeviceptr d_irChunkXZ = 0, d_irOut = 0;
+    void* h_irPinnedOut = nullptr;
+    size_t irChunkXzCapBytes = 0, irOutCapBytes = 0;
 };
+
+static void freeIrCache(CudaWorldgenContext* ctx) {
+    auto freeDev = [&](CUdeviceptr& p) {
+        if (p) { ctx->api.cuMemFree_v2(p); p = 0; }
+    };
+    freeDev(ctx->d_opcodes);
+    freeDev(ctx->d_operands);
+    freeDev(ctx->d_constants);
+    freeDev(ctx->d_gradY);
+    freeDev(ctx->d_gradV);
+    freeDev(ctx->d_clamps);
+    freeDev(ctx->d_ranges);
+    freeDev(ctx->d_noiseEntries);
+    freeDev(ctx->d_noiseScalars);
+    freeDev(ctx->d_permTables);
+    freeDev(ctx->d_octParams);
+    freeDev(ctx->d_splineNodes);
+    freeDev(ctx->d_splineFloats);
+    freeDev(ctx->d_splineChildren);
+    freeDev(ctx->d_irChunkXZ);
+    freeDev(ctx->d_irOut);
+    if (ctx->h_irPinnedOut) {
+        ctx->api.cuMemFreeHost(ctx->h_irPinnedOut);
+        ctx->h_irPinnedOut = nullptr;
+    }
+    ctx->irChunkXzCapBytes = 0;
+    ctx->irOutCapBytes = 0;
+    ctx->hasIrCache = false;
+}
 
 bool ensureSlotCapacity(CudaWorldgenContext* ctx, BatchSlot& slot, size_t inBytes, size_t outBytes) {
     if (inBytes > slot.inputCapacityBytes) {
@@ -1690,6 +1731,7 @@ JNIEXPORT void JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_destroyContext(
             if (slot.deviceOutput) ctx->api.cuMemFree_v2(slot.deviceOutput);
         }
         ctx->slots.clear();
+        freeIrCache(ctx);
         if (ctx->module) ctx->api.cuModuleUnload(ctx->module);
         if (ctx->cuCtx) ctx->api.cuCtxDestroy_v2(ctx->cuCtx);
     }
@@ -1778,25 +1820,74 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         return devPtr;
     };
 
-    CUdeviceptr d_opcodes = allocAndUploadInt(jOpcodes, instCount);
-    CUdeviceptr d_operands = allocAndUploadInt(jOperands, instCount);
-    CUdeviceptr d_constants = allocAndUploadDouble(jConstants, constCount);
-    CUdeviceptr d_gradY = allocAndUploadInt(jGradYBounds, gradYCount);
-    CUdeviceptr d_gradV = allocAndUploadDouble(jGradValues, gradValCount);
-    CUdeviceptr d_clamps = allocAndUploadDouble(jClampBounds, clampCount);
-    CUdeviceptr d_ranges = allocAndUploadDouble(jRangeBounds, rangeCount);
-    CUdeviceptr d_noiseEntries = allocAndUploadInt(jNoiseEntries, noiseEntryCount);
-    CUdeviceptr d_noiseScalars = allocAndUploadDouble(jNoiseScalars, noiseScalarCount);
-    CUdeviceptr d_permTables = allocAndUploadByte(jPermTables, permCount);
-    CUdeviceptr d_octParams = allocAndUploadDouble(jOctaveParams, octParamCount);
-    CUdeviceptr d_splineNodes = allocAndUploadInt(jSplineNodes, splineNodeCount);
-    CUdeviceptr d_splineFloats = allocAndUploadFloat(jSplineFloats, splineFloatCount);
-    CUdeviceptr d_splineChildren = allocAndUploadInt(jSplineChildren, splineChildCount);
-    CUdeviceptr d_chunkXZ = allocAndUploadInt(jChunkXZ, chunkXzCount);
+    bool cacheHit = ctx->hasIrCache
+        && ctx->cachedInstCount == instCount
+        && ctx->cachedConstCount == constCount
+        && ctx->cachedGradYCount == gradYCount
+        && ctx->cachedGradValCount == gradValCount
+        && ctx->cachedClampCount == clampCount
+        && ctx->cachedRangeCount == rangeCount
+        && ctx->cachedNoiseEntryCount == noiseEntryCount
+        && ctx->cachedNoiseScalarCount == noiseScalarCount
+        && ctx->cachedPermCount == permCount
+        && ctx->cachedOctParamCount == octParamCount
+        && ctx->cachedSplineNodeCount == splineNodeCount
+        && ctx->cachedSplineFloatCount == splineFloatCount
+        && ctx->cachedSplineChildCount == splineChildCount;
 
-    CUdeviceptr d_out = 0;
+    if (!cacheHit) {
+        freeIrCache(ctx);
+        ctx->d_opcodes = allocAndUploadInt(jOpcodes, instCount);
+        ctx->d_operands = allocAndUploadInt(jOperands, instCount);
+        ctx->d_constants = allocAndUploadDouble(jConstants, constCount);
+        ctx->d_gradY = allocAndUploadInt(jGradYBounds, gradYCount);
+        ctx->d_gradV = allocAndUploadDouble(jGradValues, gradValCount);
+        ctx->d_clamps = allocAndUploadDouble(jClampBounds, clampCount);
+        ctx->d_ranges = allocAndUploadDouble(jRangeBounds, rangeCount);
+        ctx->d_noiseEntries = allocAndUploadInt(jNoiseEntries, noiseEntryCount);
+        ctx->d_noiseScalars = allocAndUploadDouble(jNoiseScalars, noiseScalarCount);
+        ctx->d_permTables = allocAndUploadByte(jPermTables, permCount);
+        ctx->d_octParams = allocAndUploadDouble(jOctaveParams, octParamCount);
+        ctx->d_splineNodes = allocAndUploadInt(jSplineNodes, splineNodeCount);
+        ctx->d_splineFloats = allocAndUploadFloat(jSplineFloats, splineFloatCount);
+        ctx->d_splineChildren = allocAndUploadInt(jSplineChildren, splineChildCount);
+        ctx->cachedInstCount = instCount;
+        ctx->cachedConstCount = constCount;
+        ctx->cachedGradYCount = gradYCount;
+        ctx->cachedGradValCount = gradValCount;
+        ctx->cachedClampCount = clampCount;
+        ctx->cachedRangeCount = rangeCount;
+        ctx->cachedNoiseEntryCount = noiseEntryCount;
+        ctx->cachedNoiseScalarCount = noiseScalarCount;
+        ctx->cachedPermCount = permCount;
+        ctx->cachedOctParamCount = octParamCount;
+        ctx->cachedSplineNodeCount = splineNodeCount;
+        ctx->cachedSplineFloatCount = splineFloatCount;
+        ctx->cachedSplineChildCount = splineChildCount;
+        ctx->hasIrCache = true;
+    }
+
+    size_t chunkXzBytes = sizeof(int32_t) * (chunkXzCount > 0 ? chunkXzCount : 1);
+    if (chunkXzBytes > ctx->irChunkXzCapBytes) {
+        if (ctx->d_irChunkXZ) ctx->api.cuMemFree_v2(ctx->d_irChunkXZ);
+        ctx->api.cuMemAlloc_v2(&ctx->d_irChunkXZ, chunkXzBytes);
+        ctx->irChunkXzCapBytes = chunkXzBytes;
+    }
+    if (chunkXzCount > 0) {
+        jint* ptr = env->GetIntArrayElements(jChunkXZ, nullptr);
+        ctx->api.cuMemcpyHtoDAsync_v2(ctx->d_irChunkXZ, ptr, chunkXzBytes, stream);
+        ctx->api.cuStreamSynchronize(stream);
+        env->ReleaseIntArrayElements(jChunkXZ, ptr, JNI_ABORT);
+    }
+
     size_t outBytes = sizeof(float) * totalPoints;
-    ctx->api.cuMemAlloc_v2(&d_out, outBytes);
+    if (outBytes > ctx->irOutCapBytes) {
+        if (ctx->d_irOut) ctx->api.cuMemFree_v2(ctx->d_irOut);
+        if (ctx->h_irPinnedOut) ctx->api.cuMemFreeHost(ctx->h_irPinnedOut);
+        ctx->api.cuMemAlloc_v2(&ctx->d_irOut, outBytes);
+        ctx->api.cuMemHostAlloc(&ctx->h_irPinnedOut, outBytes, CU_MEMHOSTALLOC_PORTABLE);
+        ctx->irOutCapBytes = outBytes;
+    }
 
     uint32_t chunkCountU32 = static_cast<uint32_t>(chunkCount);
     uint32_t instCountU32 = static_cast<uint32_t>(instCount);
@@ -1806,10 +1897,10 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
 
     void* args[] = {
         &chunkCountU32, &instCountU32, &minYI32, &cellHI32, &cellCountYU32,
-        &d_opcodes, &d_operands, &d_constants, &d_gradY, &d_gradV, &d_clamps,
-        &d_ranges, &d_noiseEntries, &d_noiseScalars, &d_permTables, &d_octParams,
-        &d_splineNodes, &d_splineFloats, &d_splineChildren, &d_chunkXZ,
-        &d_out
+        &ctx->d_opcodes, &ctx->d_operands, &ctx->d_constants, &ctx->d_gradY, &ctx->d_gradV, &ctx->d_clamps,
+        &ctx->d_ranges, &ctx->d_noiseEntries, &ctx->d_noiseScalars, &ctx->d_permTables, &ctx->d_octParams,
+        &ctx->d_splineNodes, &ctx->d_splineFloats, &ctx->d_splineChildren, &ctx->d_irChunkXZ,
+        &ctx->d_irOut
     };
     unsigned int threads = 128;
     unsigned int blocks = (totalPoints + threads - 1) / threads;
@@ -1817,34 +1908,15 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpupregen_cuda_NativeCudaBridge_evaluateI
         ctx->irKernel, blocks, 1, 1, threads, 1, 1, 0, stream, args, nullptr
     );
 
-    void* h_pinned = nullptr;
-    ctx->api.cuMemHostAlloc(&h_pinned, outBytes, CU_MEMHOSTALLOC_PORTABLE);
-    ctx->api.cuMemcpyDtoHAsync_v2(h_pinned, d_out, outBytes, stream);
+    ctx->api.cuMemcpyDtoHAsync_v2(ctx->h_irPinnedOut, ctx->d_irOut, outBytes, stream);
     ctx->api.cuStreamSynchronize(stream);
 
     jfloatArray jOut = nullptr;
     if (res == CUDA_SUCCESS) {
         jOut = env->NewFloatArray(static_cast<jsize>(totalPoints));
-        env->SetFloatArrayRegion(jOut, 0, static_cast<jsize>(totalPoints), static_cast<const jfloat*>(h_pinned));
+        env->SetFloatArrayRegion(jOut, 0, static_cast<jsize>(totalPoints), static_cast<const jfloat*>(ctx->h_irPinnedOut));
     }
 
-    ctx->api.cuMemFreeHost(h_pinned);
-    ctx->api.cuMemFree_v2(d_opcodes);
-    ctx->api.cuMemFree_v2(d_operands);
-    ctx->api.cuMemFree_v2(d_constants);
-    ctx->api.cuMemFree_v2(d_gradY);
-    ctx->api.cuMemFree_v2(d_gradV);
-    ctx->api.cuMemFree_v2(d_clamps);
-    ctx->api.cuMemFree_v2(d_ranges);
-    ctx->api.cuMemFree_v2(d_noiseEntries);
-    ctx->api.cuMemFree_v2(d_noiseScalars);
-    ctx->api.cuMemFree_v2(d_permTables);
-    ctx->api.cuMemFree_v2(d_octParams);
-    ctx->api.cuMemFree_v2(d_splineNodes);
-    ctx->api.cuMemFree_v2(d_splineFloats);
-    ctx->api.cuMemFree_v2(d_splineChildren);
-    ctx->api.cuMemFree_v2(d_chunkXZ);
-    ctx->api.cuMemFree_v2(d_out);
     return jOut;
 }
 

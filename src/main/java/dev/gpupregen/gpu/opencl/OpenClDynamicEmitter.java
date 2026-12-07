@@ -722,6 +722,9 @@ public final class OpenClDynamicEmitter {
                 case DensityOp.OP_JUMP -> {
                     // Handled structurally at pc == falseTarget / endTarget
                 }
+                case DensityOp.OP_LOAD_COLUMN_SLOT -> throw new IllegalStateException(
+                        "Column-hoisted point programs need the two-kernel emitter (follow-up to ColumnHoistedProgram); "
+                                + "pass the original DensityProgram to the GPU path");
                 default -> throw new IllegalStateException("Unsupported DensityOp in OpenClDynamicEmitter: " + op);
             }
         }

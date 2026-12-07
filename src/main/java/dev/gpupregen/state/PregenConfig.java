@@ -13,6 +13,8 @@ public final class PregenConfig {
     private static int chunkRadius = DEFAULT_RADIUS;
     private static boolean forceCpuFallback = false;
     private static boolean openClFp32 = Boolean.getBoolean("gpupregen.opencl.fp32");
+    private static boolean cornerHoist =
+            Boolean.parseBoolean(System.getProperty("gpupregen.cornerHoist", "false"));
     private static boolean armedForFirstLaunch = false;
 
     private PregenConfig() {
@@ -36,6 +38,20 @@ public final class PregenConfig {
 
     public static boolean isOpenClFp32() {
         return openClFp32;
+    }
+
+    /**
+     * Corner-hoist kill switch (SuperChunk analysis Sec. 1, ported in
+     * {@code ColumnHoistedProgram}): when false, density programs are evaluated exactly
+     * as before, with no column slots. Default off; enable with
+     * {@code -Dgpupregen.cornerHoist=true}.
+     */
+    public static boolean isCornerHoistEnabled() {
+        return cornerHoist;
+    }
+
+    public static void setCornerHoistEnabled(boolean enabled) {
+        cornerHoist = enabled;
     }
 
     public static void setOpenClFp32(boolean fp32) {

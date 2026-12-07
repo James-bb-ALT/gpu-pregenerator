@@ -1,7 +1,9 @@
 package dev.gpupregen.gpu;
 
 import dev.gpupregen.backend.ComputeBackendType;
+import dev.gpupregen.noise.ColumnHoistedProgram;
 import dev.gpupregen.noise.DensityProgram;
+import dev.gpupregen.state.PregenConfig;
 
 /**
  * Multi-threaded / tight-loop CPU fallback implementation of {@link ChunkComputeEngine}.
@@ -42,6 +44,15 @@ public final class CpuComputeEngine implements ChunkComputeEngine {
         float[] out = new float[chunkXs.length * pointsPerChunk];
         double[] stack = new double[Math.max(8, program.getMaxStackDepth())];
 
+        // Corner hoist (slice 1, CPU path only): y-free noise leaves are evaluated once
+        // per column instead of once per lattice point. Falls back to the original
+        // program when disabled or when the program cannot be hoisted safely.
+        ColumnHoistedProgram hoisted = PregenConfig.isCornerHoistEnabled()
+                ? ColumnHoistedProgram.tryHoist(program)
+                : null;
+        double[] columnSlots = hoisted != null ? new double[hoisted.slotCount()] : null;
+        double[] columnStack = hoisted != null ? new double[Math.max(1, hoisted.slotCount())] : null;
+
         for (int c = 0; c < chunkXs.length; c++) {
             int baseX = chunkXs[c] << 4;
             int baseZ = chunkZs[c] << 4;
@@ -52,9 +63,17 @@ public final class CpuComputeEngine implements ChunkComputeEngine {
                 for (int cx = 0; cx < 5; cx++) {
                     int bx = baseX + cx * 4;
                     int colOffset = chunkOffset + (cz * 5 + cx) * cellCountY;
-                    for (int cy = 0; cy < cellCountY; cy++) {
-                        int by = minY + cy * cellH;
-                        out[colOffset + cy] = (float) program.evaluate(bx, by, bz, stack);
+                    if (hoisted != null) {
+                        hoisted.evaluateColumn(bx, bz, columnStack, columnSlots);
+                        for (int cy = 0; cy < cellCountY; cy++) {
+                            int by = minY + cy * cellH;
+                            out[colOffset + cy] = (float) hoisted.evaluatePoint(bx, by, bz, stack, columnSlots);
+                        }
+                    } else {
+                        for (int cy = 0; cy < cellCountY; cy++) {
+                            int by = minY + cy * cellH;
+                            out[colOffset + cy] = (float) program.evaluate(bx, by, bz, stack);
+                        }
                     }
                 }
             }

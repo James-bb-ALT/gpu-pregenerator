@@ -36,6 +36,12 @@ public final class DensityOp {
     public static final int OP_RECIPROCAL = 28;
     public static final int OP_BLENDED_NOISE = 29;
     public static final int OP_END_ISLANDS = 30;
+    /**
+     * Loads a precomputed per-column value produced by a column-hoisted program
+     * (see {@link dev.gpupregen.noise.ColumnHoistedProgram}). Operand: column slot index.
+     * Only the CPU path understands this opcode; the OpenCL emitter rejects it.
+     */
+    public static final int OP_LOAD_COLUMN_SLOT = 31;
 
     private DensityOp() {
     }

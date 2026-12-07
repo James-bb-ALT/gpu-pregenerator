@@ -200,14 +200,36 @@ public final class DensityProgram {
     }
 
     public double evaluate(int x, int y, int z, double[] stack) {
-        return evaluateInternal(y, null, x, z, stack);
+        return evaluateInternal(y, null, x, z, stack, null);
     }
 
     public double evaluate(DensityFunction.FunctionContext ctx, double[] stack) {
-        return evaluateInternal(ctx.blockY(), ctx, ctx.blockX(), ctx.blockZ(), stack);
+        return evaluateInternal(ctx.blockY(), ctx, ctx.blockX(), ctx.blockZ(), stack, null);
     }
 
-    private double evaluateInternal(int y, DensityFunction.FunctionContext ctx, int x, int z, double[] stack) {
+    /**
+     * Evaluates a point program produced by {@link ColumnHoistedProgram}, reusing the
+     * per-column values previously computed by
+     * {@link ColumnHoistedProgram#evaluateColumn(int, int, double[], double[])}.
+     */
+    public double evaluate(int x, int y, int z, double[] stack, double[] columnSlots) {
+        return evaluateInternal(y, null, x, z, stack, columnSlots);
+    }
+
+    /**
+     * Runs the interpreter and returns the final stack height, leaving the values in
+     * {@code stack[0..height)}. Used by column programs, which push one value per slot.
+     */
+    public int evaluateIntoStack(int x, int y, int z, double[] stack) {
+        return runInterpreter(y, null, x, z, stack, null);
+    }
+
+    private double evaluateInternal(int y, DensityFunction.FunctionContext ctx, int x, int z, double[] stack, double[] columnSlots) {
+        runInterpreter(y, ctx, x, z, stack, columnSlots);
+        return stack[0];
+    }
+
+    private int runInterpreter(int y, DensityFunction.FunctionContext ctx, int x, int z, double[] stack, double[] columnSlots) {
         int sp = 0;
         double[] vars = splineNodes.length > 0 ? new double[256] : null;
         for (int i = 0; i < opcodes.length; i++) {
@@ -302,6 +324,13 @@ public final class DensityProgram {
                 case DensityOp.OP_RECIPROCAL -> stack[sp - 1] = 1.0 / stack[sp - 1];
                 case DensityOp.OP_BLENDED_NOISE -> stack[sp++] = evaluateBlendedNoise(arg, x, y, z);
                 case DensityOp.OP_END_ISLANDS -> stack[sp++] = evaluateEndIslands(arg, x, z);
+                case DensityOp.OP_LOAD_COLUMN_SLOT -> {
+                    if (columnSlots == null) {
+                        throw new IllegalStateException(
+                                "OP_LOAD_COLUMN_SLOT requires column slots (evaluate via ColumnHoistedProgram)");
+                    }
+                    stack[sp++] = columnSlots[arg];
+                }
                 case DensityOp.OP_RANGE_CHECK -> {
                     // arg encodes: lower 16 bits = rangeIdx, upper 16 bits = jumpTargetOnFalse
                     int rangeIdx = arg & 0xFFFF;
@@ -322,7 +351,7 @@ public final class DensityProgram {
                 default -> throw new IllegalStateException("Unknown DensityOp: " + op);
             }
         }
-        return stack[0];
+        return sp;
     }
 
     private float evaluateSpline(int ref, double[] vars) {
